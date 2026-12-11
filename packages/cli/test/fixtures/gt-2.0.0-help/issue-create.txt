@@ -1,0 +1,67 @@
+Create an issue in a repository. Without flags on a terminal, a form asks for the title and
+body, then optionally for assignees, a milestone, labels and a due date.
+
+Gitea sets labels, a milestone, assignees and a due date only for people who can write to the
+issues of the repository, and creates the issue without them for others: gt then names the
+flags or form fields it left out and fails, and warns about left-out labels of a template.
+Adding the issue to a project needs write access too; when that fails, the issue stays created
+and the error names the command that adds it later. --blocked-by and --blocking mark the new issue
+as waiting for, or holding up, other issues, such as 9, owner/repo#9 or an issue URL, once it exists;
+an issue that cannot be found is refused before the new one is created. If setting them fails,
+the issue stays created and the error names the command that sets them later.
+
+--template starts from a repository issue template: its title, body, labels and ref. --title,
+--label, --body, --body-file and --ref replace them; labels the repository lacks are left out.
+A form (YAML) template starts with an empty body. On a terminal the form opens with the title
+and body, and a template picked in the form applies its labels too. The title of a template is
+a prefix to complete, so without the form --template requires --title. --web opens the
+new-issue page with the whole template applied.
+
+USAGE
+  gt issue create [flags]
+
+ALIASES
+  gt issue new
+
+FLAGS
+  -a, --assignee login      Assign people by their login; @me for yourself
+      --attachment File     File to attach after creation (repeatable)
+      --blocked-by issues   Mark the new issue as blocked by other issues: N, #N, OWNER/REPO#N or a URL
+      --blocking issues     Mark the new issue as blocking other issues: N, #N, OWNER/REPO#N or a URL
+  -b, --body string         Issue body
+  -F, --body-file file      Read body from file, or - for stdin
+      --deadline date       Due date: YYYY-MM-DD, RFC3339 or Unix timestamp; only the date counts, as the end of that day in UTC
+      --dry-run             Show the write requests gt would send, without sending them
+  -e, --editor              Compose the issue body in the configured editor
+  -l, --label name          Add labels by name; prefix repo: or org: to disambiguate
+  -m, --milestone title     Add the issue to a milestone by title or ID, a number being an ID first
+  -p, --project title       Add the issue to the repository's or its owner's project with this ID or title, a number being an ID first (repeatable)
+      --ref string          Branch or tag the issue refers to
+  -T, --template name       Start from the repository issue template with this name
+  -t, --title string        Issue title
+  -w, --web                 Continue in the browser with the new-issue page
+
+INHERITED FLAGS
+  -R, --repo OWNER/REPO   Select a repository as OWNER/REPO or URL
+      --remote remote     Git remote used for repository discovery
+      --cwd directory     Working directory for repository discovery
+      --json fields       Output JSON with the specified comma-separated fields
+  -q, --jq expression     Filter JSON output using a jq expression, of every field without --json
+      --csv fields        Output CSV with the specified comma-separated fields
+  -h, --help              Show help for command
+
+  Global flags: --host, --user, --sudo, --no-input, --interactive, --debug (see gt help environment)
+
+JSON FIELDS
+  assignees, author, body, comments, created_at, due_date, id, kind, labels,
+  locked, milestone, number, ref, state, title, updated_at, url
+
+EXAMPLES
+  $ gt issue create
+  $ gt issue create --title "Crash on start" --body "Steps to reproduce…" --label bug --milestone v1.0
+  $ gt issue create --template "Bug report"
+  $ gt issue create --title "Add a retry" --blocked-by 12 --blocking 15
+
+LEARN MORE
+  Use `gt <command> <subcommand> --help` for more information about a command.
+  Topics: `gt help environment`, `gt help formatting`, `gt help exit-codes`.

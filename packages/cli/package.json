@@ -1,0 +1,60 @@
+{
+  "name": "@bluenotelogic/harness",
+  "version": "0.5.1",
+  "description": "One command to connect Claude Code, Codex, GitHub Copilot in VS Code, and Google Antigravity to ProofMEM and ProofGit with tokenless native OAuth MCP configuration.",
+  "type": "module",
+  "bin": {
+    "bnl-harness": "dist/index.js"
+  },
+  "main": "./dist/index.js",
+  "files": [
+    "dist",
+    "assets",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE",
+    "NOTICE"
+  ],
+  "scripts": {
+    "build": "tsc",
+    "lint": "tsc --noEmit",
+    "test": "node --test test/*.test.js",
+    "pretest": "npm run build",
+    "vendor:caveaumem": "node scripts/vendor-caveaumem.mjs",
+    "vendor:egress-guard": "node scripts/vendor-caveaumem.mjs --target egress-guard --checkout",
+    "prepublishOnly": "npm run build && npm test"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.6.0"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/bluenotelogic/harness.git",
+    "directory": "packages/cli"
+  },
+  "homepage": "https://github.com/bluenotelogic/harness/tree/main/packages/cli#readme",
+  "bugs": {
+    "url": "https://github.com/bluenotelogic/harness/issues"
+  },
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "oauth",
+    "claude-code",
+    "codex",
+    "github-copilot",
+    "copilot",
+    "antigravity",
+    "proofmem",
+    "bnlgit"
+  ],
+  "license": "Apache-2.0",
+  "author": "Blue Note Logic"
+}

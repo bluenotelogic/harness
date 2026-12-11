@@ -1,0 +1,60 @@
+Add a comment to a pull request, or edit or delete your last comment on it.
+
+Without --body, --body-file or --editor, the configured editor opens, or a multi-line prompt
+asks for the comment. The subcommands list, view, edit and delete comments by their ID, and
+attachment manages the files attached to them.
+
+USAGE
+  gt pr comment [<number> | <url> | <branch>] [flags]
+  gt pr comment <command> [flags]
+
+AVAILABLE COMMANDS
+  attachment:  Manage the attachments of comments
+  create:      Add a comment to a pull request
+  delete:      Delete a comment
+  edit:        Edit a comment
+  list:        List the comments on a pull request
+  view:        View a comment
+
+FLAGS
+      --attachment File   File to attach to the comment (repeatable)
+  -b, --body text         Comment text
+  -F, --body-file file    Read the comment from file, or - for stdin
+      --delete-last       Delete your last comment
+      --dry-run           Show the write requests gt would send, without sending them
+      --edit-last         Edit your last comment instead of adding one
+  -e, --editor            Write the comment in the configured editor
+
+INHERITED FLAGS
+  -R, --repo OWNER/REPO     Select a repository as OWNER/REPO or URL
+      --remote remote       Git remote used for repository discovery
+      --cwd directory       Working directory for repository discovery
+      --json fields         Output JSON with the specified comma-separated fields
+  -q, --jq expression       Filter JSON output using a jq expression, of every field without --json
+      --template template   Format JSON output using a Go template, of every field without --json (see gt help formatting)
+      --csv fields          Output CSV with the specified comma-separated fields
+  -y, --yes                 Accept confirmations without prompting
+  -h, --help                Show help for command
+
+  Global flags: --host, --user, --sudo, --no-input, --interactive, --debug (see gt help environment)
+
+ARGUMENTS
+  A pull request can be supplied as argument in any of the following formats:
+  - by number, such as "13" or "#13"
+  - by URL, such as "https://gitea.com/OWNER/REPO/pulls/13"
+  - by the name of its head branch, such as "feature/login" or "bob:feature/login"; a branch that
+    reads as OWNER/REPO#N, such as "fix/login#2", needs the OWNER:BRANCH form
+
+  Without an argument, the pull request of the current branch is selected.
+
+JSON FIELDS
+  author, body, created_at, id, issue_number, updated_at, url
+
+EXAMPLES
+  $ gt pr comment 13 --body "Fixed in #14"
+  $ gt pr comment 13 --edit-last --body "Fixed in #15"
+  $ gt pr comment list 13
+
+LEARN MORE
+  Use `gt <command> <subcommand> --help` for more information about a command.
+  Topics: `gt help environment`, `gt help formatting`, `gt help exit-codes`.

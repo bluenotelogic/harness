@@ -1,0 +1,69 @@
+Work seamlessly with Gitea from the command line.
+
+USAGE
+  gt <command> <subcommand> [flags]
+
+CORE COMMANDS
+  auth:          Authenticate gt and git with Gitea
+  browse:        Open the repository in the browser
+  issue:         Manage issues
+  org:           Manage organizations
+  pr:            Manage pull requests
+  release:       Manage releases
+  repo:          Work with Gitea repositories
+
+ACTIONS COMMANDS
+  run:           View and manage Actions workflow runs
+  runner:        Manage Actions runners
+  secret:        Manage Actions secrets for a repository, organization, or your account
+  variable:      Manage Actions variables for a repository, organization, or your account
+  workflow:      View, run, enable and disable Actions workflows
+
+ADDITIONAL COMMANDS
+  activity:      Show the recent activity of a user or organization
+  admin:         Manage instance administration
+  alias:         Create shortcuts for gt commands
+  api:           Make an authenticated Gitea API request
+  branch:        Manage remote branches and protection rules
+  commit:        Work with the commits of a repository
+  completion:    Generate shell completion scripts
+  config:        Manage settings
+  doctor:        Check gt's setup for this directory
+  extension:     Manage gt extensions
+  gpg-key:       Manage GPG keys
+  label:         Manage labels
+  milestone:     Manage milestones
+  notification:  Read and triage your notifications
+  package:       Manage packages
+  project:       Manage projects
+  schema:        Print the JSON fields that commands output
+  search:        Search within one selected Gitea instance
+  ssh-key:       Manage SSH keys
+  status:        Show your work across repositories
+  tag:           Manage tags and tag protection rules
+  team:          Manage organization teams and access
+  time:          Track time spent on issues and pull requests
+  upgrade:       Upgrade gt to its latest release
+  version:       Print gt's version
+  webhook:       Manage webhooks
+  wiki:          Manage repository wiki pages
+
+HELP TOPICS
+  environment:   Environment variables and global flags
+  exit-codes:    Exit codes used by gt
+  extensions:    How gt runs extensions, and what they may do
+  formatting:    JSON, CSV and template output with --json, --jq, --template and --csv
+
+FLAGS
+  --help      Show help for command
+  --version   Show gt version
+
+EXAMPLES
+  $ gt issue create
+  $ gt issue list --label bug
+  $ gt pr checkout 13
+  $ gt repo clone owner/name
+
+LEARN MORE
+  Use `gt <command> <subcommand> --help` for more information about a command.
+  Topics: `gt help environment`, `gt help formatting`, `gt help exit-codes`.

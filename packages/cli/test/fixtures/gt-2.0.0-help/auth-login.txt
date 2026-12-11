@@ -1,0 +1,45 @@
+Log in to a Gitea instance. On a terminal without a method flag, gt asks for the instance,
+how to log in, where to keep the token and whether git should use gt for the instance.
+
+Create a token on the instance under Settings > Applications. Logging in to an account
+that gt already has replaces its stored credential after a confirmation (or with --yes).
+The first instance logged in to becomes default_host, unless one is set.
+
+A token works only for what its scopes allow: read:repository or write:repository for
+repositories, pull requests and releases, read:issue or write:issue for issues, labels and
+milestones, and so on. Logging in needs read:user, to learn whose token it is. A GITEA_TOKEN
+without read:user serves the commands that need not know its account; @me, --user, a
+repository named without its owner and commands about your own account fail with exit code 4.
+
+USAGE
+  gt auth login [flags]
+
+FLAGS
+  --client-cert file                Present the PEM TLS client certificate in file to an instance that requires one; convert a PKCS#12 file with: openssl pkcs12 -in cert.p12 -clcerts -nokeys -out cert.pem
+  --client-id ID                    OAuth application ID registered on the instance (default: the instance's stored ID, then gt's); implies --oauth
+  --client-key file                 Unencrypted PEM private key file of --client-cert (default: the key in the --client-cert file); convert a PKCS#12 file with: openssl pkcs12 -in cert.p12 -nocerts -nodes -out key.pem
+  --credential-store string         Where to keep the token {keyring|file} (default "keyring")
+  --header "Name: value"            Send the "Name: value" header with every request to this instance, such as an access proxy needs; a value of $NAME or ${NAME} is read from that environment variable (repeatable)
+  --insecure                        Skip TLS certificate verification for this instance
+  --oauth                           Authorize in a web browser with OAuth
+  --scopes scopes                   OAuth token scopes, such as read:repository (default: write access to everything but administration); implies --oauth
+  --ssh-agent-key fingerprint       Sign requests with the ssh-agent key of fingerprint
+  --ssh-agent-principal principal   Sign requests with the ssh-agent certificate of principal
+  --ssh-key file                    Sign requests with the SSH private key in file
+  --with-token                      Read an access token from stdin, or ask for it on a terminal
+
+INHERITED FLAGS
+  -y, --yes    Accept confirmations without prompting
+  -h, --help   Show help for command
+
+  Global flags: --host, --user, --sudo, --no-input, --interactive, --debug (see gt help environment)
+
+EXAMPLES
+  $ gt auth login
+  $ gt auth login --host gitea.com --with-token < token.txt
+  $ gt auth login --host gitea.com --oauth --scopes read:repository,read:user
+  $ gt auth login --host gitea.example.com --with-token --header 'CF-Access-Client-Id: $CF_ID' --header 'CF-Access-Client-Secret: $CF_SECRET'
+
+LEARN MORE
+  Use `gt <command> <subcommand> --help` for more information about a command.
+  Topics: `gt help environment`, `gt help formatting`, `gt help exit-codes`.

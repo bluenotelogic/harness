@@ -1,0 +1,87 @@
+Create a pull request from the current branch, or from --head.
+
+On a terminal without flags, gt asks for the title and body, then what to do next: submit,
+submit as a draft, add metadata or change the branches. Any flag of this command, such as
+--fill, --head or --base (but not global flags such as --repo), skips the questions: the
+title is then --title, else the commit message of a single-commit branch, else the branch
+name. --fill-first takes the title and body from the first commit of the branch even when there
+are several. --fill-verbose takes the body from the full message of every commit, oldest first, or
+just the body of a single commit. --fill, --fill-first and --fill-verbose cannot be combined.
+
+A branch that is not on the remote yet is pushed first, with its upstream set, after a
+confirmation; without a terminal, pass --yes to push it. A branch that
+does not track a branch of the same name yet goes to the fork when origin is a fork of the
+repository, or, when origin is not the repository itself or you cannot push to it, to the only
+remote of your own fork; otherwise it goes to the repository's remote. Without push access and
+a fork remote, gt offers on a terminal to fork the repository and adds the fork as the remote
+"fork", or one named after your login when "fork" points elsewhere; elsewhere, run gt repo fork
+--add-remote first. A missing base branch fails before the push. After a push to a fork, gt pr
+commands on the branch keep selecting the repository rather than the fork.
+
+With --agit, only the author of an AGit pull request can push to it, so on a branch of someone
+else's, such as from gt pr checkout, pass --topic to open your own.
+
+USAGE
+  gt pr create [flags]
+
+ALIASES
+  gt pr new
+
+FLAGS
+      --agit                     Create the pull request through AGit push (refs/for)
+  -a, --assignee strings         Assign users by username; @me for yourself
+      --attachment stringArray   Attach a file to the pull request (repeatable)
+  -B, --base string              Base branch (default: the repository's default branch)
+  -b, --body string              Pull request body
+  -F, --body-file file           Read the body from file, or - for stdin
+      --deadline date            Due date: YYYY-MM-DD, RFC3339 or Unix timestamp; only the date counts, as the end of that day in UTC
+  -d, --draft                    Create a draft pull request
+  -e, --editor                   Write the body in your editor, starting from the repository's template
+  -f, --fill                     Skip the questions and take the title and body from the commits
+      --fill-first               Take the title and body from the first commit of the branch, whatever their number
+      --fill-verbose             Take the body from the full message of every commit of the branch
+  -H, --head string              Head branch, or OWNER:BRANCH for a fork (default: the current branch)
+  -l, --label strings            Apply labels by name; repo: or org: picks between same-named labels
+  -m, --milestone string         Milestone title or ID
+      --no-maintainer-edit       Keep maintainers from pushing to the head branch
+  -p, --project title            Add the pull request to the repository's or its owner's project with this ID or title, a number being an ID first (repeatable)
+  -r, --reviewer strings         Request reviews from users, or teams as ORG/TEAM of the repository's organization
+  -t, --title string             Pull request title (default: the commit message of a single-commit branch, or the branch name)
+      --topic string             AGit topic name (default: head branch); requires --agit
+  -w, --web                      Open the comparison of --head and --base in the browser to create the pull request there
+
+INHERITED FLAGS
+  -R, --repo OWNER/REPO     Select a repository as OWNER/REPO or URL
+      --remote remote       Git remote used for repository discovery
+      --cwd directory       Working directory for repository discovery
+      --json fields         Output JSON with the specified comma-separated fields
+  -q, --jq expression       Filter JSON output using a jq expression, of every field without --json
+      --template template   Format JSON output using a Go template, of every field without --json (see gt help formatting)
+      --csv fields          Output CSV with the specified comma-separated fields
+  -y, --yes                 Accept confirmations without prompting
+  -h, --help                Show help for command
+
+  Global flags: --host, --user, --sudo, --no-input, --interactive, --debug (see gt help environment)
+
+JSON FIELDS
+  assignees, author, base, body, comments, created_at, draft, due_date, head,
+  head_remote_deleted, head_repo, head_sha, id, labels, locked,
+  merge_commit_sha, mergeable, merged, merged_at, merged_by, milestone, number,
+  pinned, review_decision, reviewer_teams, reviewers, reviews, state, title,
+  updated_at, url
+
+EXAMPLES
+  # Create a pull request for the current branch interactively
+  $ gt pr create
+
+  # Take the title and body from the commits, without questions
+  $ gt pr create --fill
+
+  # In a script, also push the branch without asking
+  $ gt pr create --fill --yes
+
+  $ gt pr create -t "Add login" -b "Closes #1" -B develop -r carol -l enhancement
+
+LEARN MORE
+  Use `gt <command> <subcommand> --help` for more information about a command.
+  Topics: `gt help environment`, `gt help formatting`, `gt help exit-codes`.

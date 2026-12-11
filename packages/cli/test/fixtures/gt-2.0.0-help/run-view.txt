@@ -1,0 +1,52 @@
+View a workflow run with its jobs and their steps. --job views one job of the run, by name or
+ID, and the URL of a job selects that job, like --job. --log prints the logs of every job, or of --job,
+and --log-failed those of the failed steps of the jobs that failed or were canceled, which is
+gt run logs --failed. Log lines print without their timestamp; gt run logs --timestamps keeps it.
+
+USAGE
+  gt run view [<run-id>] [flags]
+
+FLAGS
+  -j, --job name or ID   Only this job, by name or ID
+      --log              Print the logs of every job instead, like gt run logs
+      --log-failed       Print the logs of the failed steps of failed and canceled jobs instead, like gt run logs --failed
+      --no-jobs          Leave out the jobs
+  -w, --web              Open the run in the browser
+
+INHERITED FLAGS
+  -R, --repo OWNER/REPO     Select a repository as OWNER/REPO or URL
+      --remote remote       Git remote used for repository discovery
+      --cwd directory       Working directory for repository discovery
+      --json fields         Output JSON with the specified comma-separated fields
+  -q, --jq expression       Filter JSON output using a jq expression, of every field without --json
+      --template template   Format JSON output using a Go template, of every field without --json (see gt help formatting)
+      --csv fields          Output CSV with the specified comma-separated fields
+  -h, --help                Show help for command
+
+  Global flags: --host, --user, --sudo, --no-input, --interactive, --debug (see gt help environment)
+
+ARGUMENTS
+  A run can be supplied as its ID ("34", "#34") or its URL
+  ("https://gitea.example.com/OWNER/REPO/actions/runs/34"). Without an argument,
+  gt asks for one of the repository's recent runs in a terminal.
+
+JSON FIELDS
+  actor, attempt, branch, commit, completed_at, conclusion, created_at, event,
+  id, jobs, run_number, started_at, status, title, updated_at, url, workflow,
+  workflow_path
+
+EXAMPLES
+  # view a run with its jobs and steps
+  $ gt run view 34
+  # print the logs of every job of a run
+  $ gt run view 34 --log
+  # print the logs of the jobs that failed
+  $ gt run view 34 --log-failed
+  # view one job with its steps
+  $ gt run view 34 --job build
+  # get the conclusion of each job as JSON
+  $ gt run view 34 --json jobs --jq '.jobs[] | {name, conclusion}'
+
+LEARN MORE
+  Use `gt <command> <subcommand> --help` for more information about a command.
+  Topics: `gt help environment`, `gt help formatting`, `gt help exit-codes`.

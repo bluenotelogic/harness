@@ -1,0 +1,22 @@
+{
+  "//": "Snapshot of the MCP tools every ProofGit serves (repoMCPToolNames / fleetMCPToolNames) and the fleet server key its connect card writes (mcpConnectServerName). Refresh from the source when it changes.",
+  "source": "bnl-tools/gitea services/bnlgit/mcp_tools.go, services/bnlgit/mcp_connect.go",
+  "commit": "948eae121da30e8e7e2b394f513d59ce2cd566f4",
+  "repo": [
+    "fetch_bnlgit_overview",
+    "search_bnlgit_documentation",
+    "search_bnlgit_code",
+    "search_bnlgit_hybrid",
+    "map_bnlgit_topology",
+    "list_bnlgit_cleanup_plans",
+    "get_bnlgit_cleanup_plan"
+  ],
+  "fleet": [
+    "list_bnlgit_repos",
+    "search_bnlgit_hybrid",
+    "search_bnlgit_code",
+    "list_bnlgit_cleanup_plans",
+    "get_bnlgit_cleanup_plan"
+  ],
+  "fleet_server": "proofgit-fleet"
+}

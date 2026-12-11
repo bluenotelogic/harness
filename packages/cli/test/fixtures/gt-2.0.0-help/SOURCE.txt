@@ -1,0 +1,14 @@
+gt version 2.0.0 (2026-11-18)
+https://gitea.com/gitea/cli/releases/tag/v2.0.0
+built with go1.27.4
+
+sha256 ffc7599795623319f4b9c51d0482168c2324cc4282ee6584e528db46da8c41d0  gitea-cli-2.0.0-windows-amd64.exe
+(matches the .sha256 published beside the download)
+
+Each <command>.txt and <command>-<subcommand>[-<subcommand>].txt here is the output of
+`gt <command> [<subcommand>...] --help`, and each help-<topic>.txt the output of `gt help <topic>`,
+captured on 2026-11-19 outside any git checkout, with GITEA_CLI_CONFIG_DIR and GITEA_CLI_DATA_DIR
+pointed at a new, empty folder (no account, no token), GITEA_CLI_NO_UPDATE_NOTIFIER=1 and
+NO_COLOR=1. The version above is `gt --version`. No other gt command was run, and none contacts a
+server. test/workflow-skill.test.js parses these files to check every gt command, flag and --json
+field the proofgit-workflow skill names.

@@ -1,0 +1,4 @@
+interface:
+  display_name: "ProofGit Workflow"
+  short_description: "Pull requests, issues, reviews and CI on the repository's own forge, through Gitea's gt CLI."
+  default_prompt: "Use $proofgit-workflow to open a pull request for this branch and report its checks."

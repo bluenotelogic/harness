@@ -1,0 +1,30 @@
+Authenticate gt and git with Gitea.
+
+gt keeps the accounts of each instance in hosts.yml and their tokens in the system
+keyring, under the service gitea-cli:HOST[/PATH] (gitea-cli:http://HOST for plain HTTP) and
+the account's name, or in a private file when you choose so. One account per instance is active;
+--user or GITEA_CLI_USER selects another for a single command. GITEA_TOKEN, together with
+GITEA_CLI_HOST or GITEA_INSTANCE_URL, replaces the stored credentials of its instance for the
+active account too; it must belong to the account that --user or GITEA_CLI_USER names. See
+gt help environment for how commands select the instance.
+
+USAGE
+  gt auth <command> [flags]
+
+AVAILABLE COMMANDS
+  login:      Log in to a Gitea instance
+  logout:     Log out of an account
+  refresh:    Refresh an OAuth token
+  setup-git:  Configure git to use gt for credentials
+  status:     Show the accounts gt can use
+  switch:     Switch the active account of an instance
+  token:      Print the access token of an account
+
+INHERITED FLAGS
+  -h, --help   Show help for command
+
+  Global flags: --host, --user, --sudo, --no-input, --interactive, --debug (see gt help environment)
+
+LEARN MORE
+  Use `gt <command> <subcommand> --help` for more information about a command.
+  Topics: `gt help environment`, `gt help formatting`, `gt help exit-codes`.

@@ -1,0 +1,55 @@
+Print the logs of a run's jobs, one after another; the name of each job goes to stderr.
+With --tail, gt prints only the last lines of each job's log. Lines print without the timestamp
+that Gitea starts them with; --timestamps keeps it.
+
+--failed selects the jobs that failed or were canceled, those that gt run rerun --failed reruns,
+and prints only the lines of their failed steps, which gt names on stderr. It prints the whole
+log of a job that reports no failed step; --job prints the whole log of any job.
+
+With --follow, gt waits for jobs to start and prints new log lines until they complete,
+prefixing each line with its job's name when it follows several jobs. With --output or --dir,
+it downloads the logs of the whole run as a ZIP archive instead. The URL of a job selects that job,
+like --job.
+
+USAGE
+  gt run logs [<run-id>] [flags]
+
+FLAGS
+      --clobber             Replace an existing file
+  -D, --dir string          Directory to download into
+      --failed              Only the failed steps of failed and canceled jobs
+  -f, --follow              Wait for jobs to start and print new lines until they complete
+  -i, --interval duration   Polling interval with --follow, at least 1s (default 5s)
+  -j, --job name or ID      Only the logs of this job, by name or ID
+  -O, --output string       File or directory to write to, or - for standard output (default: the download's name)
+      --skip-existing       Keep an existing file and skip the download
+      --tail N              Only the last N lines of each job's log
+      --timeout duration    Maximum time to follow (default 1h0m0s)
+      --timestamps          Keep the timestamp that starts each line
+
+INHERITED FLAGS
+  -R, --repo OWNER/REPO   Select a repository as OWNER/REPO or URL
+      --remote remote     Git remote used for repository discovery
+      --cwd directory     Working directory for repository discovery
+  -h, --help              Show help for command
+
+  Global flags: --host, --user, --sudo, --no-input, --interactive, --debug (see gt help environment)
+
+ARGUMENTS
+  A run can be supplied as its ID ("34", "#34") or its URL
+  ("https://gitea.example.com/OWNER/REPO/actions/runs/34"). Without an argument,
+  gt asks for one of the repository's recent runs in a terminal.
+
+EXAMPLES
+  # print the logs of every job of a run
+  $ gt run logs 34
+  # follow the logs of one job while it runs
+  $ gt run logs 34 --job build --follow
+  # print the last 50 lines of the failed steps of each failed or canceled job
+  $ gt run logs 34 --failed --tail 50
+  # download the logs as a ZIP archive
+  $ gt run logs 34 --output logs.zip
+
+LEARN MORE
+  Use `gt <command> <subcommand> --help` for more information about a command.
+  Topics: `gt help environment`, `gt help formatting`, `gt help exit-codes`.

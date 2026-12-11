@@ -1,0 +1,4 @@
+interface:
+  display_name: "ProofGit Steward"
+  short_description: "Explain ProofGit Steward repository-health plans; apply accepted items on request."
+  default_prompt: "Use $proofgit-steward to summarise this repository's ProofGit cleanup plan."

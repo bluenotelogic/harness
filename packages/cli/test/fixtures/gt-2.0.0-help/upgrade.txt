@@ -1,0 +1,38 @@
+Upgrade gt to its latest release, to the release --version names, or to the latest build of
+the main branch with --nightly. gt downloads the build for this system from dl.gitea.com, like
+the install script, verifies its SHA-256 checksum and replaces its executable with it;
+GITEA_CLI_DOWNLOAD_URL selects another download location.
+
+gt installed with Homebrew, a Linux package or Nix is upgraded the way it was installed; gt
+upgrade names the command for that instead. A gt built with go install cannot upgrade itself;
+install a release instead.
+
+After a command, gt tells at most once a day when a newer release is out, asking gitea.com
+for it. It does not check in CI or when stdout or stderr is not a terminal; set
+GITEA_CLI_NO_UPDATE_NOTIFIER to turn the check off.
+
+USAGE
+  gt upgrade [flags]
+
+FLAGS
+  --dry-run           Show the upgrade without installing it
+  --force             Reinstall the current version too
+  --nightly           Install the latest build of the main branch
+  --version release   Install this release instead of the latest one
+
+INHERITED FLAGS
+  -y, --yes    Accept confirmations without prompting
+  -h, --help   Show help for command
+
+  Global flags: --host, --user, --sudo, --no-input, --interactive, --debug (see gt help environment)
+
+EXAMPLES
+  $ gt upgrade
+  # See whether a newer release is out
+  $ gt upgrade --dry-run
+  $ gt upgrade --version 1.0.0 --yes
+  $ gt upgrade --nightly
+
+LEARN MORE
+  Use `gt <command> <subcommand> --help` for more information about a command.
+  Topics: `gt help environment`, `gt help formatting`, `gt help exit-codes`.

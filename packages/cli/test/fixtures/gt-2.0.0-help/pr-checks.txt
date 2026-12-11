@@ -1,0 +1,56 @@
+Show the latest status of each check of a pull request's head commit.
+
+gt exits with 8 while checks are pending and with 1 when a check failed, like gh. With
+--watch, it waits until every check finished, or one failed, and polls on through an outage of
+the instance of up to 5 minutes. With --required, only the checks that the branch protection of the
+base branch requires are shown and awaited, so that a flaky optional check does not hold a merge
+back. A required check that has not reported yet is pending under the name of its pattern, a rule
+without patterns requires every check, and gt fails when the base branch requires none.
+
+USAGE
+  gt pr checks [<number> | <url> | <branch>] [flags]
+
+FLAGS
+      --interval duration   Time between refreshes with --watch, at least 1s (default 5s)
+      --required            Only the checks that the branch protection requires
+      --timeout duration    Longest time to wait with --watch (default 1h0m0s)
+      --watch               Wait for the checks to finish, stopping at the first failure
+  -w, --web                 Open the pull request in the browser
+
+INHERITED FLAGS
+  -R, --repo OWNER/REPO     Select a repository as OWNER/REPO or URL
+      --remote remote       Git remote used for repository discovery
+      --cwd directory       Working directory for repository discovery
+      --json fields         Output JSON with the specified comma-separated fields
+  -q, --jq expression       Filter JSON output using a jq expression, of every field without --json
+      --template template   Format JSON output using a Go template, of every field without --json (see gt help formatting)
+      --csv fields          Output CSV with the specified comma-separated fields
+  -h, --help                Show help for command
+
+  Global flags: --host, --user, --sudo, --no-input, --interactive, --debug (see gt help environment)
+
+ARGUMENTS
+  A pull request can be supplied as argument in any of the following formats:
+  - by number, such as "13" or "#13"
+  - by URL, such as "https://gitea.com/OWNER/REPO/pulls/13"
+  - by the name of its head branch, such as "feature/login" or "bob:feature/login"; a branch that
+    reads as OWNER/REPO#N, such as "fix/login#2", needs the OWNER:BRANCH form
+
+  Without an argument, the pull request of the current branch is selected.
+
+JSON FIELDS
+  created_at, description, id, name, sha, state, updated_at, url
+
+EXAMPLES
+  # Show the checks of the current branch's pull request
+  $ gt pr checks
+
+  # Only the checks that must pass to merge
+  $ gt pr checks 13 --required --watch
+
+  # Wait until the checks of #13 finish, then merge it
+  $ gt pr checks 13 --watch && gt pr merge 13
+
+LEARN MORE
+  Use `gt <command> <subcommand> --help` for more information about a command.
+  Topics: `gt help environment`, `gt help formatting`, `gt help exit-codes`.

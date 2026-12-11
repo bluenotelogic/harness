@@ -1,0 +1,48 @@
+Show the changes of a pull request as a unified diff.
+
+On a terminal the diff is colored and paged. Piped, it is written unchanged, so that
+gt pr diff 13 | git apply works, and --name-only writes the exact file names.
+
+--path and --exclude narrow the diff to files, as the file tree of the web interface does, and
+--name-status and --stat summarize it. Gitea's API has no options for what a diff contains, such as
+ignoring whitespace, so these work on the diff after gt has read it.
+
+USAGE
+  gt pr diff [<number> | <url> | <branch>] [flags]
+
+FLAGS
+      --color string      Color the diff {auto|always|never} (default "auto")
+  -e, --exclude pattern   Leave out files matching pattern, which is written like --path (repeatable)
+      --name-only         List only the names of the changed files
+      --name-status       List the changed files with A, M, D or R for how they changed
+      --path pattern      Show only files matching pattern: a file, a directory/, or a glob such as '*.go' or 'internal/**/*_test.go' (repeatable)
+      --stat              Show how many lines each file changed, and the total, instead of the diff
+  -w, --web               Open the changed files in the browser
+
+INHERITED FLAGS
+  -R, --repo OWNER/REPO   Select a repository as OWNER/REPO or URL
+      --remote remote     Git remote used for repository discovery
+      --cwd directory     Working directory for repository discovery
+  -h, --help              Show help for command
+
+  Global flags: --host, --user, --sudo, --no-input, --interactive, --debug (see gt help environment)
+
+ARGUMENTS
+  A pull request can be supplied as argument in any of the following formats:
+  - by number, such as "13" or "#13"
+  - by URL, such as "https://gitea.com/OWNER/REPO/pulls/13"
+  - by the name of its head branch, such as "feature/login" or "bob:feature/login"; a branch that
+    reads as OWNER/REPO#N, such as "fix/login#2", needs the OWNER:BRANCH form
+
+  Without an argument, the pull request of the current branch is selected.
+
+EXAMPLES
+  $ gt pr diff
+  $ gt pr diff 13 --name-only
+  $ gt pr diff 13 --path 'internal/' --exclude '*_test.go'
+  $ gt pr diff 13 --stat
+  $ gt pr diff 13 | git apply
+
+LEARN MORE
+  Use `gt <command> <subcommand> --help` for more information about a command.
+  Topics: `gt help environment`, `gt help formatting`, `gt help exit-codes`.

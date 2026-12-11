@@ -1,0 +1,80 @@
+Submit a review on a pull request, or manage existing reviews with the commands below.
+
+Choose the review type with --approve, --request-changes or --comment. On a terminal, leaving
+the type out opens an interactive review that also offers to annotate the diff in your editor.
+
+Gitea adds a review to your pending review on the pull request, if you have one, which publishes
+the pending review's inline comments; gt asks first, and without a terminal needs --yes. A body
+you give replaces the pending review's body, which gt warns about; without one, it is kept.
+
+USAGE
+  gt pr review [<number> | <url> | <branch>] [flags]
+  gt pr review <command> [flags]
+
+AVAILABLE COMMANDS
+  cancel-request:  Withdraw review requests
+  comments:        List inline review comments
+  create:          Submit a review (same as "gt pr review")
+  delete:          Delete a review
+  dismiss:         Dismiss an approval or change request
+  list:            List reviews on a pull request
+  reply:           Reply to an inline review comment
+  request:         Request reviews from users or teams
+  resolve:         Mark an inline conversation as resolved
+  submit:          Submit your pending review
+  undismiss:       Restore a dismissed review
+  unresolve:       Reopen a resolved inline conversation
+  view:            View a review
+
+FLAGS
+  -a, --approve              Approve the pull request
+  -b, --body string          Review body
+  -F, --body-file file       Read the body from file, or - for stdin
+  -c, --comment              Comment without approving (requires a body or inline comments, which can be those of the pending review it publishes; an empty --body clears that review's body when it has inline comments, and is refused otherwise)
+      --comments-file file   Read inline comments from a JSON file: an array of path, body, and new_position or old_position on a line of the diff
+      --commit sha           Commit sha to review (default: the head of the pull request)
+      --dry-run              Show the write requests gt would send, without sending them
+  -e, --editor               Write the body in your editor
+      --pending              Save the review as pending, to submit later with gt pr review submit
+  -r, --request-changes      Request changes (requires a body)
+
+INHERITED FLAGS
+  -R, --repo OWNER/REPO     Select a repository as OWNER/REPO or URL
+      --remote remote       Git remote used for repository discovery
+      --cwd directory       Working directory for repository discovery
+      --json fields         Output JSON with the specified comma-separated fields
+  -q, --jq expression       Filter JSON output using a jq expression, of every field without --json
+      --template template   Format JSON output using a Go template, of every field without --json (see gt help formatting)
+      --csv fields          Output CSV with the specified comma-separated fields
+  -y, --yes                 Accept confirmations without prompting
+  -h, --help                Show help for command
+
+  Global flags: --host, --user, --sudo, --no-input, --interactive, --debug (see gt help environment)
+
+ARGUMENTS
+  A pull request can be supplied as argument in any of the following formats:
+  - by number, such as "13" or "#13"
+  - by URL, such as "https://gitea.com/OWNER/REPO/pulls/13"
+  - by the name of its head branch, such as "feature/login" or "bob:feature/login"; a branch that
+    reads as OWNER/REPO#N, such as "fix/login#2", needs the OWNER:BRANCH form
+
+  Without an argument, the pull request of the current branch is selected.
+
+JSON FIELDS
+  author, body, comments_count, commit, dismissed, id, official, stale, state,
+  submitted_at, team, url
+
+EXAMPLES
+  # Approve the pull request of the current branch
+  $ gt pr review --approve
+
+  # Request changes on #13
+  $ gt pr review 13 -r -b "Please hash the password"
+
+  # Start a pending review with inline comments, then submit it
+  $ gt pr review 13 --pending --comments-file inline.json
+  $ gt pr review submit 13 --approve
+
+LEARN MORE
+  Use `gt <command> <subcommand> --help` for more information about a command.
+  Topics: `gt help environment`, `gt help formatting`, `gt help exit-codes`.

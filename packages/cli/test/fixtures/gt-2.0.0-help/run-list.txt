@@ -1,0 +1,50 @@
+List the workflow runs of a repository, newest first.
+
+--since and --until compare the time a run was created; gt scans up to 5000 runs to apply them.
+
+USAGE
+  gt run list [flags]
+
+ALIASES
+  gt run ls
+
+FLAGS
+  -u, --actor string      Filter by the user who triggered the run (@me for yourself)
+  -b, --branch string     Filter by branch
+  -c, --commit string     Filter by the commit that triggered the run: its full SHA, or a revision of the local clone
+  -e, --event string      Filter by the event that triggered the run, such as push
+  -L, --limit int         Maximum number of results (1..1000) (default 30)
+      --page int          Result page (default 1)
+      --since string      Runs created at or after a date, RFC3339 timestamp, or duration ago (24h)
+  -s, --status strings    Filter by status or conclusion
+      --until string      Runs created at or before a date, RFC3339 timestamp, or duration ago
+  -w, --workflow string   Filter by workflow file or name
+
+INHERITED FLAGS
+  -R, --repo OWNER/REPO     Select a repository as OWNER/REPO or URL
+      --remote remote       Git remote used for repository discovery
+      --cwd directory       Working directory for repository discovery
+      --json fields         Output JSON with the specified comma-separated fields
+  -q, --jq expression       Filter JSON output using a jq expression, of every field without --json
+      --template template   Format JSON output using a Go template, of every field without --json (see gt help formatting)
+      --csv fields          Output CSV with the specified comma-separated fields
+  -h, --help                Show help for command
+
+  Global flags: --host, --user, --sudo, --no-input, --interactive, --debug (see gt help environment)
+
+JSON FIELDS
+  actor, attempt, branch, commit, completed_at, conclusion, created_at, event,
+  id, run_number, started_at, status, title, updated_at, url, workflow,
+  workflow_path
+
+EXAMPLES
+  # list recent runs
+  $ gt run list
+  # list failed runs of the CI workflow on main
+  $ gt run list --workflow CI --branch main --status failure
+  # list the runs created in the last day as JSON
+  $ gt run list --since 24h --json id,status,conclusion,workflow
+
+LEARN MORE
+  Use `gt <command> <subcommand> --help` for more information about a command.
+  Topics: `gt help environment`, `gt help formatting`, `gt help exit-codes`.

@@ -1,0 +1,91 @@
+Merge a pull request on Gitea.
+
+--merge, --squash and --rebase choose the merge method; --method also takes rebase-merge,
+fast-forward-only and manually-merged. Without a method, gt uses the repository's default merge
+style. On a terminal, leaving out the method or --delete-branch asks for them, preselecting the
+repository's defaults. With --delete-branch, gt also deletes the local head branch when it is
+checked out, switching to the base branch.
+
+--delete-branch deletes the head branch of a pull request from a fork too, when you can push
+to that fork: your own, or any as a site administrator. A fork you cannot push to keeps it.
+
+For a pull request merged outside Gitea, such as with git merge and git push, --method
+manually-merged --commit SHA marks it as merged by that commit of the base branch. The
+repository must allow it (gt repo edit --allow-manual-merge). Gitea does not check that the
+commit contains the pull request's changes.
+
+--admin merges although the branch protection is not met, if Gitea lets you bypass the branch
+protection. --match-head-commit SHA merges only while the head of the pull request is still that
+commit, so a push after you reviewed it is not merged unseen; otherwise gt exits with 6. Neither
+can be combined with --auto, as a scheduled merge does not keep them. --disable-auto cancels the
+merge that --auto scheduled, and merges nothing.
+
+USAGE
+  gt pr merge [<number> | <url> | <branch>] [flags]
+
+FLAGS
+      --admin                   Merge although the branch protection is not met, if Gitea lets you bypass the branch protection
+      --auto                    Merge once the required checks succeed
+  -b, --body string             Merge commit body
+  -F, --body-file file          Read the merge commit body from file, or - for stdin
+      --commit sha              Commit sha on the base branch that merged the pull request outside Gitea (with --method manually-merged)
+  -d, --delete-branch           Delete the head branch on Gitea and locally after merging (default: the repository setting, on Gitea only)
+      --disable-auto            Cancel the merge that --auto scheduled, and merge nothing
+      --dry-run                 Show the write requests gt would send, without sending them
+  -e, --editor                  Write the merge commit body in your editor
+      --match-head-commit sha   Merge only if the head of the pull request is this commit sha
+  -m, --merge                   Create a merge commit
+      --method string           Merge method (default: the repository's default merge style) {merge|rebase|rebase-merge|squash|fast-forward-only|manually-merged}
+  -r, --rebase                  Rebase the commits onto the base branch
+  -s, --squash                  Squash the commits into one commit and merge it
+  -t, --subject string          Merge commit subject
+
+INHERITED FLAGS
+  -R, --repo OWNER/REPO     Select a repository as OWNER/REPO or URL
+      --remote remote       Git remote used for repository discovery
+      --cwd directory       Working directory for repository discovery
+      --json fields         Output JSON with the specified comma-separated fields
+  -q, --jq expression       Filter JSON output using a jq expression, of every field without --json
+      --template template   Format JSON output using a Go template, of every field without --json (see gt help formatting)
+      --csv fields          Output CSV with the specified comma-separated fields
+  -y, --yes                 Accept confirmations without prompting
+  -h, --help                Show help for command
+
+  Global flags: --host, --user, --sudo, --no-input, --interactive, --debug (see gt help environment)
+
+ARGUMENTS
+  A pull request can be supplied as argument in any of the following formats:
+  - by number, such as "13" or "#13"
+  - by URL, such as "https://gitea.com/OWNER/REPO/pulls/13"
+  - by the name of its head branch, such as "feature/login" or "bob:feature/login"; a branch that
+    reads as OWNER/REPO#N, such as "fix/login#2", needs the OWNER:BRANCH form
+
+  Without an argument, the pull request of the current branch is selected.
+
+JSON FIELDS
+  assignees, author, base, body, comments, created_at, draft, due_date, head,
+  head_remote_deleted, head_repo, head_sha, id, labels, locked,
+  merge_commit_sha, mergeable, merged, merged_at, merged_by, milestone, number,
+  pinned, review_decision, reviewer_teams, reviewers, reviews, state, title,
+  updated_at, url
+
+EXAMPLES
+  # Merge the pull request of the current branch with the repository's default style
+  $ gt pr merge
+
+  # Squash #13 and delete its branch
+  $ gt pr merge 13 --squash --delete-branch
+
+  # Merge once the checks pass, without prompts
+  $ gt pr merge 13 --auto --yes
+
+  # Merge only the commit that was reviewed, and cancel a scheduled merge
+  $ gt pr merge 13 --squash --match-head-commit 4b825dc
+  $ gt pr merge 13 --disable-auto
+
+  # Mark #13 as merged by a commit pushed to the base branch outside Gitea
+  $ gt pr merge 13 --method manually-merged --commit 4b825dc --delete-branch
+
+LEARN MORE
+  Use `gt <command> <subcommand> --help` for more information about a command.
+  Topics: `gt help environment`, `gt help formatting`, `gt help exit-codes`.

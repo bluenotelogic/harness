@@ -1,0 +1,46 @@
+Display the title, body and other information about an issue. With --comments, the
+conversation follows the body. The blocked_by and blocks JSON fields cost extra requests, made
+only when the output includes them (see gt help formatting).
+
+USAGE
+  gt issue view {<number> | <url>} [flags]
+
+FLAGS
+  -c, --comments   View issue comments
+  -w, --web        Open the issue in the browser
+
+INHERITED FLAGS
+  -R, --repo OWNER/REPO     Select a repository as OWNER/REPO or URL
+      --remote remote       Git remote used for repository discovery
+      --cwd directory       Working directory for repository discovery
+      --json fields         Output JSON with the specified comma-separated fields
+  -q, --jq expression       Filter JSON output using a jq expression, of every field without --json
+      --template template   Format JSON output using a Go template, of every field without --json (see gt help formatting)
+      --csv fields          Output CSV with the specified comma-separated fields
+  -h, --help                Show help for command
+
+  Global flags: --host, --user, --sudo, --no-input, --interactive, --debug (see gt help environment)
+
+ARGUMENTS
+  An issue can be supplied as argument in any of the following formats:
+  - by number, e.g. "123" or "#123"
+  - by URL, e.g. "https://gitea.com/OWNER/REPO/issues/123"
+  - by repository and number, e.g. "OWNER/REPO#123"
+
+  Several issues must be in one repository. Next to "OWNER/REPO#123" or a URL, "124" means
+  OWNER/REPO#124, unless gt targets another repository otherwise, such as the clone's, --repo
+  or GITEA_CLI_REPO: then the command fails, and the number must be qualified.
+
+JSON FIELDS
+  assignees, author, blocked_by, blocks, body, comments, created_at, due_date,
+  id, kind, labels, locked, milestone, number, ref, state, title, updated_at,
+  url
+
+EXAMPLES
+  $ gt issue view 12
+  $ gt issue view 12 --comments
+  $ gt issue view https://gitea.com/OWNER/REPO/issues/12 --web
+
+LEARN MORE
+  Use `gt <command> <subcommand> --help` for more information about a command.
+  Topics: `gt help environment`, `gt help formatting`, `gt help exit-codes`.

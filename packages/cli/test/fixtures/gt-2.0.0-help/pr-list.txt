@@ -1,0 +1,78 @@
+List the pull requests of a repository, newest first.
+
+The reviewers, reviewer_teams, reviews and review_decision JSON fields come from the reviews of each
+pull request, and merged_by from reading each pull request again. gt only makes these requests when
+--json names the fields, or a --jq expression or --template without --json names them (see gt help
+formatting). --limit bounds how many requests it makes.
+
+review_decision is changes_requested, approved, review_required or empty. When the base branch's
+protection requires approvals, the decision counts official approvals as Gitea does for merging:
+fewer than required give review_required.
+
+--local lists the local branches of the clone instead, each with the pull request it belongs to:
+the one pr checkout recorded for it, else one whose head branch is the branch's upstream or has
+its name, preferring open pull requests. A merged or closed one tells that gt pr clean can delete
+the branch. gt reads every open pull request, and closed ones back to the oldest last commit of
+a branch without an open one.
+
+--select offers the listed pull requests in a filterable list, shows the one you pick and asks what
+to do with it: check it out, show its diff, review, merge, comment or close it.
+
+USAGE
+  gt pr list [flags]
+
+ALIASES
+  gt pr ls
+
+FLAGS
+  -a, --assignee string    Filter by assignee; @me for yourself
+  -A, --author string      Filter by author; @me for yourself
+  -B, --base string        Filter by base branch
+  -d, --draft              Show only drafts
+  -H, --head string        Filter by head branch, or OWNER:BRANCH for a fork
+  -l, --label names        Filter by label names; a pull request must have all of them; prefix repo: or org: to disambiguate
+  -L, --limit int          Maximum number of results (1..1000) (default 30)
+      --local              List the local branches with their pull requests
+  -m, --milestone string   Filter by milestone title or ID
+      --no-assignee        Only pull requests without an assignee
+      --page int           Result page (default 1)
+  -S, --search string      Filter by text in the title or body
+      --select             Pick an item from a filterable list, view it and choose what to do with it
+      --sort string        Order {oldest|recentupdate|recentclose|leastupdate|mostcomment|leastcomment|priority}
+  -s, --state string       Filter by state {open|closed|merged|all} (default "open")
+  -w, --web                Open the pull request list in the browser
+
+INHERITED FLAGS
+  -R, --repo OWNER/REPO     Select a repository as OWNER/REPO or URL
+      --remote remote       Git remote used for repository discovery
+      --cwd directory       Working directory for repository discovery
+      --json fields         Output JSON with the specified comma-separated fields
+  -q, --jq expression       Filter JSON output using a jq expression, of every field without --json
+      --template template   Format JSON output using a Go template, of every field without --json (see gt help formatting)
+      --csv fields          Output CSV with the specified comma-separated fields
+  -h, --help                Show help for command
+
+  Global flags: --host, --user, --sudo, --no-input, --interactive, --debug (see gt help environment)
+
+JSON FIELDS
+  assignees, author, base, body, comments, created_at, draft, due_date, head,
+  head_remote_deleted, head_repo, head_sha, id, labels, locked,
+  merge_commit_sha, mergeable, merged, merged_at, merged_by, milestone, number,
+  pinned, review_decision, reviewer_teams, reviewers, reviews, state, title,
+  updated_at, url
+
+  With --local:
+  branch, commit, current, head_sha, number, state, title, url
+
+EXAMPLES
+  $ gt pr list
+  $ gt pr list --author @me --state all
+
+  # Show the pull request of each local branch, such as which are merged
+  $ gt pr list --local
+
+  $ gt pr list --json number,title,head --jq '.[] | select(.head == "feature/login")'
+
+LEARN MORE
+  Use `gt <command> <subcommand> --help` for more information about a command.
+  Topics: `gt help environment`, `gt help formatting`, `gt help exit-codes`.

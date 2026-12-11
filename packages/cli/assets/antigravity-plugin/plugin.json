@@ -1,0 +1,5 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "proofmem",
+  "description": "ProofMEM OAuth MCP plus Caveau Harness v2 lifecycle, memory, safety, and verification adapters for Google Antigravity."
+}

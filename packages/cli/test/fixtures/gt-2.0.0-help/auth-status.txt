@@ -1,0 +1,34 @@
+Show the accounts gt can use on each instance, the active one, and how they
+authenticate. A GITEA_TOKEN replaces the active account of its instance. Fails with
+exit code 4 when there is no account, or when a credential is missing or rejected, and
+with exit code 1 when --verify gets no answer from an instance. With --json it exits 0
+either way; read credential_available, verified and error.
+
+USAGE
+  gt auth status [flags]
+
+FLAGS
+  --verify   Check each credential against its instance
+
+INHERITED FLAGS
+      --json fields         Output JSON with the specified comma-separated fields
+  -q, --jq expression       Filter JSON output using a jq expression, of every field without --json
+      --template template   Format JSON output using a Go template, of every field without --json (see gt help formatting)
+      --csv fields          Output CSV with the specified comma-separated fields
+  -h, --help                Show help for command
+
+  Global flags: --host, --user, --sudo, --no-input, --interactive, --debug (see gt help environment)
+
+JSON FIELDS
+  active, credential_available, credential_store, error, expires_at,
+  git_credential_helper, host, method, scopes, user, verified
+
+EXAMPLES
+  $ gt auth status
+  # Check the credentials against their instances
+  $ gt auth status --verify
+  $ gt auth status --host gitea.com --json user,credential_available,verified
+
+LEARN MORE
+  Use `gt <command> <subcommand> --help` for more information about a command.
+  Topics: `gt help environment`, `gt help formatting`, `gt help exit-codes`.

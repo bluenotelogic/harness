@@ -1,0 +1,77 @@
+{
+  "proofmem-session-bootstrap": {
+    "enabled": true,
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "node ./scripts/antigravity-hook.mjs session-start",
+        "timeout": 40
+      }
+    ]
+  },
+  "proofmem-focused-memory": {
+    "enabled": true,
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "node ./scripts/antigravity-hook.mjs prompt-context",
+        "timeout": 30
+      }
+    ]
+  },
+  "proofmem-command-guard": {
+    "enabled": true,
+    "PreToolUse": [
+      {
+        "matcher": "run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ./scripts/antigravity-hook.mjs pre-tool",
+            "timeout": 20
+          }
+        ]
+      }
+    ]
+  },
+  "proofmem-edit-checkpoint": {
+    "enabled": true,
+    "PreToolUse": [
+      {
+        "matcher": "write_file|edit_file|write_to_file|replace_file_content|multi_replace_file_content",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ./scripts/antigravity-hook.mjs pre-edit",
+            "timeout": 20
+          }
+        ]
+      }
+    ]
+  },
+  "proofmem-post-edit": {
+    "enabled": true,
+    "PostToolUse": [
+      {
+        "matcher": "write_file|edit_file|write_to_file|replace_file_content|multi_replace_file_content",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ./scripts/antigravity-hook.mjs post-edit",
+            "timeout": 60
+          }
+        ]
+      }
+    ]
+  },
+  "proofmem-stop-gate": {
+    "enabled": true,
+    "Stop": [
+      {
+        "type": "command",
+        "command": "node ./scripts/antigravity-hook.mjs stop",
+        "timeout": 220
+      }
+    ]
+  }
+}

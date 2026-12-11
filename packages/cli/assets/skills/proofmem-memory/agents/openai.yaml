@@ -1,0 +1,4 @@
+interface:
+  display_name: "ProofMEM Memory"
+  short_description: "Orient, pull context and record decisions in the team's shared memory."
+  default_prompt: "Use $proofmem-memory to load this repository's memory and keep it accurate while you work."

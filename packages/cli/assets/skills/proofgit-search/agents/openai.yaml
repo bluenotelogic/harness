@@ -1,0 +1,4 @@
+interface:
+  display_name: "ProofGit Search"
+  short_description: "Search ProofGit's code summaries first, then confirm each hit locally."
+  default_prompt: "Use $proofgit-search to find where this is implemented and confirm it in the working tree."

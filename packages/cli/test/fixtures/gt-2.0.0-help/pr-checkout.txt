@@ -1,0 +1,49 @@
+Check out the head of a pull request in a local branch that tracks the head branch, so
+that pr commands without an argument select the pull request, and git push updates it when the
+branch is named like the head branch. gt prints the push command for a branch named otherwise.
+
+An existing branch of the pull request is reused: one with commits on top of the head is
+checked out as it is, and one behind the head is fast-forwarded with --update. An existing
+branch named with --branch that is not of the pull request is refused.
+
+USAGE
+  gt pr checkout {<number> | <url> | <branch>} [flags]
+
+ALIASES
+  gt pr co
+
+FLAGS
+  -b, --branch string   Local branch name (default: the head branch name when free, else OWNER/BRANCH or pr/NUMBER)
+      --detach          Check out the PR commit without creating or changing a branch
+      --update          Fast-forward an existing branch to the PR head; reject divergence
+
+INHERITED FLAGS
+  -R, --repo OWNER/REPO     Select a repository as OWNER/REPO or URL
+      --remote remote       Git remote used for repository discovery
+      --cwd directory       Working directory for repository discovery
+      --json fields         Output JSON with the specified comma-separated fields
+  -q, --jq expression       Filter JSON output using a jq expression, of every field without --json
+      --template template   Format JSON output using a Go template, of every field without --json (see gt help formatting)
+      --csv fields          Output CSV with the specified comma-separated fields
+  -h, --help                Show help for command
+
+  Global flags: --host, --user, --sudo, --no-input, --interactive, --debug (see gt help environment)
+
+ARGUMENTS
+  A pull request can be supplied as argument in any of the following formats:
+  - by number, such as "13" or "#13"
+  - by URL, such as "https://gitea.com/OWNER/REPO/pulls/13"
+  - by the name of its head branch, such as "feature/login" or "bob:feature/login"; a branch that
+    reads as OWNER/REPO#N, such as "fix/login#2", needs the OWNER:BRANCH form
+
+JSON FIELDS
+  branch, commit, detached, remote, tracking
+
+EXAMPLES
+  $ gt pr checkout 13
+  $ gt pr co feature/login
+  $ gt pr checkout 13 --update
+
+LEARN MORE
+  Use `gt <command> <subcommand> --help` for more information about a command.
+  Topics: `gt help environment`, `gt help formatting`, `gt help exit-codes`.
