@@ -6,12 +6,17 @@ release may contain breaking changes; they are listed first.
 
 ## [Unreleased]
 
+## [0.5.2] - 2026-12-11
+
 ### Changed
 - **The source is public on GitHub: <https://github.com/bluenotelogic/harness>.** The package's `repository`, `homepage`
   and `bugs` links now point there; the old repository link led to a sign-in page.
 - Report a vulnerability through GitHub's private vulnerability reporting or to
   security@bluenotelogic.com (was security@bnlgit.com).
 - The copyright line reads "Blue Note Logic Inc".
+- `LICENSE` is the verbatim Apache License 2.0 text again, so tools such as GitHub recognise it: a
+  notice block had been added above the terms, and one sentence of the licence had been reworded.
+  The copyright notice is in `NOTICE`.
 - Test fixtures and one source comment use neutral machine, user and folder names.
 
 ## [0.5.1] - 2026-12-11
