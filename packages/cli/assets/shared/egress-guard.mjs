@@ -1135,14 +1135,38 @@ function redirectTargets(text) {
 // git
 // ---------------------------------------------------------------------------------------------
 
-/** The real git, run read-only to see where a push would go. */
-export function realGit() {
+// How long the guard waits for its read-only git calls. A busy machine can make `git remote get-url` take
+// more than a few seconds; a timeout used to look exactly like "no such remote", so a normal push to a
+// known remote was asked about (or, in Antigravity, denied). Now a timed-out call is retried once with a
+// longer limit, and every call of one hook run shares one budget. The installer gives this hook 30 s in Claude
+// Code, Codex and Copilot (60 s in Antigravity), so the budget stays well under 30 s to leave room for Node
+// start-up. A call that still gets no answer is reported as git being slow rather than the remote being unknown.
+export const GIT_ATTEMPT_TIMEOUTS_MS = [4000, 10000];
+export const GIT_BUDGET_MS = 20000;
+
+/** The real git, run read-only to see where a push would go. `opts` exists for the tests. */
+export function realGit(opts = {}) {
+  const spawn = opts.spawn || spawnSync;
+  const attempts = opts.attempts || GIT_ATTEMPT_TIMEOUTS_MS;
+  const now = opts.now || Date.now;
+  const deadline = now() + (opts.budgetMs ?? GIT_BUDGET_MS);
+  const git = {
+    /** True once any call ran out of time: the guard then says git was slow, not that a remote is unknown. */
+    timedOut: false,
+  };
   const run = (dir, args) => {
     if (!dir) return null;
-    const r = spawnSync("git", ["-c", "core.fsmonitor=false", "-C", msysToNative(dir), ...args], { encoding: "utf8", timeout: 4000, windowsHide: true });
-    return r.status === 0 ? String(r.stdout || "").trim() : null;
+    for (const limit of attempts) {
+      const timeout = Math.min(limit, deadline - now());
+      if (timeout <= 0) break;
+      const r = spawn("git", ["-c", "core.fsmonitor=false", "-C", msysToNative(dir), ...args], { encoding: "utf8", timeout, windowsHide: true });
+      const timedOut = r.error?.code === "ETIMEDOUT" || (r.status === null && r.signal);
+      if (!timedOut) return r.status === 0 ? String(r.stdout || "").trim() : null;
+    }
+    git.timedOut = true;
+    return null;
   };
-  return {
+  return Object.assign(git, {
     remoteUrls(dir, name) {
       const out = run(dir, ["remote", "get-url", "--push", "--all", name]);
       return out ? out.split(/\r?\n/).filter(Boolean) : [];
@@ -1153,7 +1177,7 @@ export function realGit() {
     config(dir, key) {
       return run(dir, ["config", "--get", key]) || "";
     },
-  };
+  });
 }
 
 const GIT_EVASION_ENV = /^(?:HOME|USERPROFILE|XDG_CONFIG_HOME|GIT_CONFIG|GIT_CONFIG_GLOBAL|GIT_CONFIG_SYSTEM|GIT_CONFIG_NOSYSTEM|GIT_CONFIG_PARAMETERS|GIT_CONFIG_COUNT|GIT_CONFIG_KEY_\d+|GIT_CONFIG_VALUE_\d+)$/i;
@@ -1564,7 +1588,10 @@ function analyzeGitPush(rest, ctx, d, seg) {
     urls.push(...(name === "." ? ["."] : ctx.git.remoteUrls(dir, name)));
   }
   if (!urls.length) {
-    raise(d, "ask", `cannot resolve where '${repo ?? "the default remote"}' pushes from ${dirs[0]}`);
+    const why = ctx.git.timedOut
+      ? `git did not answer in time (the machine may be busy), so the guard cannot see where '${repo ?? "the default remote"}' pushes from ${dirs[0]}; try again`
+      : `cannot resolve where '${repo ?? "the default remote"}' pushes from ${dirs[0]}`;
+    raise(d, "ask", why);
     return;
   }
   checkPushUrls(urls, ctx, d, true);

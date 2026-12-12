@@ -1,6 +1,6 @@
 {
   "name": "@bluenotelogic/harness",
-  "version": "0.5.3",
+  "version": "0.5.4",
   "description": "One command to connect Claude Code, Codex, GitHub Copilot in VS Code, and Google Antigravity to ProofMEM and ProofGit with tokenless native OAuth MCP configuration.",
   "type": "module",
   "bin": {

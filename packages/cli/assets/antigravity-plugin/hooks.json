@@ -28,7 +28,7 @@
           {
             "type": "command",
             "command": "node ./scripts/antigravity-hook.mjs pre-tool",
-            "timeout": 20
+            "timeout": 45
           }
         ]
       }

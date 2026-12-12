@@ -6,6 +6,22 @@ release may contain breaking changes; they are listed first.
 
 ## [Unreleased]
 
+## [0.5.4] - 2026-12-12
+
+### Fixed
+- **A slow machine no longer turns a normal `git push` into a refusal.** The egress guard asks git
+  where a push goes. It gave git one 4 s try, and a timeout looked exactly like an unknown remote:
+  Claude Code asked about a push to an allowed remote and Antigravity refused it. The guard now
+  retries a timed-out git call once (4 s, then 10 s), keeps every git call of one check inside 20 s,
+  and when git still does not answer it says so ("git did not answer in time"), never allows. A
+  remote that does not exist still fails at once. (Vendored from caveau-harness 35b4493.)
+- **Antigravity: the guard has time to use that budget.** The plugin stopped the guard after 6 s,
+  and a stopped guard is a refusal. A `run_command` check now gives the guard 25 s, and hooks.json
+  gives the whole check 45 s (was 20 s), leaving room for the destructive-command check after it.
+  Git normally answers in milliseconds, so this only adds waiting when the machine is busy. File
+  edits run no git and keep their 6 s limit. Tests pin the guard budget, the plugin limit and the
+  hooks.json limit against each other.
+
 ## [0.5.3] - 2026-12-12
 
 ### Fixed

@@ -8,13 +8,15 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import {
   bashScriptPath,
+  CORE_SCRIPT_TIMEOUT_MS,
+  EGRESS_TIMEOUT_MS,
   egressDecision,
   egressGuardArgs,
   egressGuardInput,
@@ -503,4 +505,51 @@ test("egress: with no allowlist file, IOC-only lets a push to an existing remote
   assert.equal(added.decision, "deny");
   assert.match(added.reason, /no allowlist is set up yet/);
   assert.match(added.reason, /Antigravity hooks cannot ask/);
+});
+
+// ---------------------------------------------------------------------------------------------
+// Time limits (0.5.4). The guard was stopped after 6 s and a stopped guard is a refusal, but on a busy
+// machine the guard may spend up to its GIT_BUDGET_MS asking git where a remote points: a normal
+// `git push` was refused whenever git was slow. These pin the chain guard budget < adapter limit <
+// hooks.json limit, reading the budget from the vendored guard itself.
+// ---------------------------------------------------------------------------------------------
+
+const GUARD_STARTUP_MS = 3_000;   // Node start-up and the guard's own work around its git calls
+const HOOK_MARGIN_MS = 2_000;     // the adapter's own start-up inside Antigravity's hook limit
+
+function captureTimeout() {
+  const seen = [];
+  return { seen, spawn: (_cmd, _args, opts) => { seen.push(opts.timeout); return { status: 0, stdout: "", stderr: "" }; } };
+}
+
+test("egress limits: a run_command gets the guard's whole git budget; an edit keeps the short limit", async () => {
+  const { GIT_BUDGET_MS } = await import(new URL("../assets/shared/egress-guard.mjs", import.meta.url).href);
+  assert.equal(typeof GIT_BUDGET_MS, "number", "the vendored guard exports its git budget");
+  const { dir, paths } = egressFixture();
+  const guardPath = fakeGuard(dir, "");
+
+  const push = captureTimeout();
+  assert.equal(egressDecision("pre-tool", agCall("run_command", { CommandLine: "git push origin main" }, dir), { paths, guardPath, spawn: push.spawn }), null);
+  assert.deepEqual(push.seen, [EGRESS_TIMEOUT_MS["pre-tool"]]);
+  assert.ok(push.seen[0] >= GIT_BUDGET_MS + GUARD_STARTUP_MS,
+    `run_command: the guard gets ${push.seen[0]} ms but may spend ${GIT_BUDGET_MS} ms on git plus start-up`);
+
+  const edit = captureTimeout();
+  assert.equal(egressDecision("pre-edit", agCall("write_to_file", { TargetFile: join(dir, "a.txt") }, dir), { paths, guardPath, spawn: edit.spawn }), null);
+  assert.deepEqual(edit.seen, [EGRESS_TIMEOUT_MS["pre-edit"]], "an edit runs no git: it keeps the short limit");
+  assert.ok(EGRESS_TIMEOUT_MS["pre-edit"] < EGRESS_TIMEOUT_MS["pre-tool"]);
+});
+
+test("egress limits: hooks.json leaves room for the guard and the core script after it", () => {
+  const hooks = JSON.parse(readFileSync(new URL("../assets/antigravity-plugin/hooks.json", import.meta.url), "utf8"));
+  const limitFor = (action) => {
+    const found = Object.values(hooks).flatMap((group) => group.PreToolUse ?? []).flatMap((m) => m.hooks ?? [])
+      .filter((h) => String(h.command).endsWith(`antigravity-hook.mjs ${action}`));
+    assert.equal(found.length, 1, `exactly one ${action} hook`);
+    return found[0].timeout * 1000;
+  };
+  for (const action of ["pre-tool", "pre-edit"]) {
+    const need = EGRESS_TIMEOUT_MS[action] + CORE_SCRIPT_TIMEOUT_MS + HOOK_MARGIN_MS;
+    assert.ok(limitFor(action) >= need, `${action}: hooks.json gives ${limitFor(action)} ms, the guard and core script need ${need} ms`);
+  }
 });

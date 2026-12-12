@@ -273,7 +273,14 @@ function failOpenOutput(action, message) {
 // the guard is missing, crashes, times out, or cannot read what the agent asked to run or edit.
 // The guard is vendored from caveau-harness (assets/shared/VENDORED-egress-guard.json).
 // ---------------------------------------------------------------------------------------------
-const EGRESS_TIMEOUT_MS = 6_000;
+// How long the guard may run, per action. A run_command can be a `git push`, where the guard asks git where
+// the remote points: on a busy machine that takes up to the guard's GIT_BUDGET_MS (20 s) plus Node start-up,
+// and a guard stopped early is a refusal, so a normal push was refused whenever git was slow. hooks.json gives
+// run_command 45 s, room for this and the destructive-command check after it (CORE_SCRIPT_TIMEOUT_MS). An
+// edit only checks a file path and never runs git, so it keeps 6 s inside its 20 s hook.
+export const EGRESS_TIMEOUT_MS = Object.freeze({ "pre-tool": 25_000, "pre-edit": 6_000 });
+/** The Harness core script each pre-tool / pre-edit runs after the guard (pre-bash-guard, checkpoint-snapshot). */
+export const CORE_SCRIPT_TIMEOUT_MS = 12_000;
 const EGRESS_REINSTALL = "Re-run `npx @bluenotelogic/harness init --antigravity` to reinstall the plugin.";
 
 /** The guard installed beside this adapter; in the source tree, the vendored copy in assets/shared. */
@@ -368,7 +375,7 @@ export function egressDecision(action, payload, options = {}) {
       {
         input: JSON.stringify(built.input),
         encoding: "utf8",
-        timeout: options.timeoutMs ?? EGRESS_TIMEOUT_MS,
+        timeout: options.timeoutMs ?? EGRESS_TIMEOUT_MS[action] ?? EGRESS_TIMEOUT_MS["pre-edit"],
         windowsHide: true,
         env: withoutCredentialEnv(options.env || process.env),
       },
@@ -478,7 +485,7 @@ export async function handleHook(action, payload, options = {}) {
   }
 
   if (action === "pre-tool") {
-    const result = run("pre-bash-guard.sh", corePayload(action, payload), 12_000);
+    const result = run("pre-bash-guard.sh", corePayload(action, payload), CORE_SCRIPT_TIMEOUT_MS);
     recordAdapterEvent(payload, `pre-tool status=${result.status}`);
     if (result.missing) return missing();
     if (result.status === 2) {
@@ -491,7 +498,7 @@ export async function handleHook(action, payload, options = {}) {
   }
 
   if (action === "pre-edit") {
-    const result = run("checkpoint-snapshot.sh", corePayload(action, payload), 12_000);
+    const result = run("checkpoint-snapshot.sh", corePayload(action, payload), CORE_SCRIPT_TIMEOUT_MS);
     recordAdapterEvent(payload, `pre-edit status=${result.status}`);
     if (result.missing) return missing();
     return result.status === 0
