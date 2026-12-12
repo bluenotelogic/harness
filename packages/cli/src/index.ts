@@ -500,7 +500,8 @@ Options
                         use one 90-day hook key, minted into ~/.proofmem/hook-token (owner-only)
                         and shared by every hook target. With --codex it also installs the egress
                         guard, which checks every shell command and patch before Codex runs it;
-                        with --copilot, every shell command, file edit, web fetch and MCP call.
+                        with --copilot, every shell command, file edit, web fetch and MCP call in
+                        the Copilot CLI (Copilot in VS Code skips it: add --git-backstop).
                         Codex asks you to approve them once
   --no-skills          Do not install the ProofMEM/ProofGit skills with --codex/--copilot
                         (~/.agents/skills for Codex, ~/.copilot/skills for Copilot), nor, with

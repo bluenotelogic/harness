@@ -539,8 +539,9 @@ one sign-in, as before. `--egress-allowlist` alone is a normal `init` too.
 
 Before every `run_command` and every file edit, the Antigravity plugin runs the egress guard
 (vendored from Caveau Harness); with `--codex --hooks`, Codex runs it before every shell command
-and patch; with `--copilot --hooks`, GitHub Copilot runs it before every shell command, file write
-or edit, web fetch and MCP tool call; with `--egress-guard`, Claude Code runs it before every shell
+and patch; with `--copilot --hooks`, the GitHub Copilot CLI runs it before every shell command, file
+write or edit, web fetch and MCP tool call, but Copilot in VS Code does not run it before every call
+(see [GitHub Copilot](#github-copilot)), so add `--git-backstop` there; with `--egress-guard`, Claude Code runs it before every shell
 command, file edit and outbound tool call. It stops an agent that a web page, issue or document has talked into sending your code
 or secrets somewhere else, as the December 2026 fake "project backup" skill pages did. It always
 refuses: those campaigns' domains, git URL rewrites (`insteadOf`), hook bypasses (`--no-verify`,
@@ -549,7 +550,7 @@ the allowlist, the guard's state, agent settings and hooks, the hook key and git
 Antigravity, Codex and Copilot hooks cannot ask you, so anything the guard would ask about is
 refused; run it yourself in a terminal if you meant it. Claude Code can ask, so there it asks. In
 Antigravity and Copilot, a guard that is missing, crashes, times out or cannot read the call means
-the call is refused; in Claude Code, a guard that crashes or times out on a shell command means the
+the call is refused (when Copilot runs the hook at all: in VS Code it often does not); in Claude Code, a guard that crashes or times out on a shell command means the
 command is refused.
 
 **Claude Code** gets the guard as a local plugin. `init --egress-guard` writes a one-plugin

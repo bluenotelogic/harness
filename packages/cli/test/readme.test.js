@@ -287,3 +287,19 @@ test("package.json names GitHub Copilot in its description and keywords", () => 
   assert.ok(pkg.keywords.includes("github-copilot") && pkg.keywords.includes("copilot"), JSON.stringify(pkg.keywords));
   for (const agent of ["Claude Code", "Codex", "Antigravity"]) assert.match(pkg.description, new RegExp(agent));
 });
+
+// 0.5.2's Egress guard section said "GitHub Copilot runs it before every shell command ...", which
+// contradicted the GitHub Copilot section: measured 2026-12-11 in VS Code 1.150, Copilot ran the
+// preToolUse hook for the first terminal command and not for the next three. Only the Copilot CLI
+// runs it before every call; the README and --help must say so everywhere they name the guard.
+test("README ### Egress guard and --help: only the Copilot CLI runs the guard before every call; VS Code needs --git-backstop", async () => {
+  assert.doesNotMatch(flat(README), /GitHub Copilot runs it before every/);
+  // "### Egress guard" sits under "## Google Antigravity".
+  const egress = flat(section("Google Antigravity"));
+  assert.match(egress, /with `--copilot --hooks`, the GitHub Copilot CLI runs it before every shell command, file write or edit, web fetch and MCP tool call, but Copilot in VS Code does not run it before every call \(see \[GitHub Copilot\]\(#github-copilot\)\), so add `--git-backstop` there;/);
+  assert.match(egress, /means the call is refused \(when Copilot runs the hook at all: in VS Code it often does not\);/);
+  assert.match(flat(section("GitHub Copilot")), /Copilot in VS Code does not run these hooks before every tool call/);
+  const help = await cliWith(process.env, ["--help"]);
+  assert.equal(help.code, 0);
+  assert.match(flat(help.stdout), /with --copilot, every shell command, file edit, web fetch and MCP call in the Copilot CLI \(Copilot in VS Code skips it: add --git-backstop\)\./);
+});

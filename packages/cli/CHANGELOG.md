@@ -6,6 +6,16 @@ release may contain breaking changes; they are listed first.
 
 ## [Unreleased]
 
+## [0.5.3] - 2026-12-12
+
+### Fixed
+- The Egress guard section said GitHub Copilot runs the guard before every shell command, file
+  write or edit, web fetch and MCP tool call. That holds only for the GitHub Copilot CLI: in VS Code
+  1.150, Copilot ran the hook for a session's first terminal command and not for the next three
+  (measured 2026-12-11), as the GitHub Copilot section already said. The section and `--help` now
+  say the Copilot CLI runs it before every call and that VS Code needs `--git-backstop`. A README
+  test pins both.
+
 ## [0.5.2] - 2026-12-11
 
 ### Changed
