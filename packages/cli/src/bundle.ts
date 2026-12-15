@@ -30,7 +30,8 @@ export interface HarnessBundle {
   endpoint: {
     mcp_url: string;
     base_url: string;
-    resource_metadata?: string;
+    /** Null on a key-only server, which serves no OAuth metadata (see auth.mcp_auth). */
+    resource_metadata?: string | null;
   };
   tenant: { id: number; slug: string };
   mcp_json: { mcpServers: Record<string, unknown> };
@@ -41,6 +42,12 @@ export interface HarnessBundle {
     source?: string;
   };
   auth?: {
+    /**
+     * How the server's /mcp authenticates: "oauth" (sign-in exists) or "bearer" (a self-hosted
+     * appliance that takes keys only; keyonly.ts). Absent from servers older than 2026-12-13,
+     * which all offer sign-in or say nothing; absent is treated as sign-in, as before.
+     */
+    mcp_auth?: string;
     preferred?: string;
     oauth_hosts?: string[];
     token_hosts?: string[];

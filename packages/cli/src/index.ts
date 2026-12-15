@@ -176,6 +176,7 @@ import {
   proofgitStatus,
 } from "./proofgit.js";
 import { PROOFGIT_SERVER } from "./tools.js";
+import { CLAUDE_KEY_HELPER, keyOnlyClaudeEntry, keyOnlyServer, keyOnlySignInMessage, mcpKeyPath, pathInside } from "./keyonly.js";
 
 const DEFAULT_BASE_URL = "https://proofmem.com";
 const DEFAULT_CLIENT_ID = "proofmem-mcp";
@@ -218,6 +219,11 @@ interface Options {
   token: string | null;
   mintToken: boolean;
   explicitMintToken: boolean;
+  /**
+   * The server takes keys only (bundle auth.mcp_auth "bearer", keyonly.ts): set by getBundle(), never
+   * by a flag. Every MCP host then needs a minted key, since none can sign in.
+   */
+  keyOnly: boolean;
   harnessHome: string | null;
   serverName: string | null;
   clientId: string;
@@ -354,6 +360,7 @@ function parseArgs(argv: string[]): { command: string; opts: Options } {
     token: null,
     mintToken: false,
     explicitMintToken: false,
+    keyOnly: false,
     harnessHome: null,
     serverName: null,
     clientId: DEFAULT_CLIENT_ID,
@@ -878,6 +885,21 @@ const CODEX_BLOCK_END = "# END @bluenotelogic/harness managed MCP";
 const HARNESS_GENERATION = "caveau-harness-v2";
 const TOKEN_PATTERN = /\b(?:cmem|mcp)_[A-Za-z0-9_-]{16,}/;
 
+/** A key, or an Authorization header that carries one, written into a config file. */
+function hasLiteralBearer(raw: string): boolean {
+  return TOKEN_PATTERN.test(raw) || /authorization\s*["':=]+\s*["']?bearer\s+/i.test(raw);
+}
+
+/**
+ * `raw` (a .mcp.json) without the key-only headersHelper that init itself writes (keyonly.ts). That
+ * helper's code builds the header as `Authorization:'Bearer '+k` from ~/.proofmem/mcp-token at run
+ * time, so the bearer test would flag every correct key-only install (self-host lab F43). Only the
+ * exact helper, as JSON writes it, is taken out: a changed or hand-written helper is still checked.
+ */
+function withoutKeyHelper(raw: string): string {
+  return raw.split(JSON.stringify(CLAUDE_KEY_HELPER)).join('""');
+}
+
 /** Refuse an archived or unidentified harness before writing hosted routing into it. */
 function assertHarnessV2(harnessHome: string): void {
   const markerPath = join(harnessHome, ".harness-generation");
@@ -1044,6 +1066,15 @@ function printProofgitNextSteps(opts: Options, claude = true): void {
  */
 function claudeCodeTarget(opts: Options): boolean {
   return opts.claude || (!opts.codex && !opts.copilot && !opts.antigravity && !isEgressOnlyRun(opts));
+}
+
+/**
+ * On a key-only server (keyonly.ts), the hosts this run configures that need a minted MCP key:
+ * Claude Code (its key file) and Codex (~/.codex/.env). Copilot and Antigravity are not wired for a
+ * key-only server yet; printNextSteps() says so.
+ */
+function keyOnlyNeedsMcpKey(opts: Options): boolean {
+  return claudeCodeTarget(opts) || opts.codex;
 }
 
 /**
@@ -1822,7 +1853,7 @@ async function runDoctor(opts: Options): Promise<void> {
   const repoMcpRequired = opts.claude || !otherAgentSetUp;
   if (repoMcp === null) {
     if (repoMcpRequired) failures.push(`${repoMcpPath} is missing; run \`init\` in this repo`);
-  } else if (TOKEN_PATTERN.test(repoMcp) || /authorization\s*["':=]+\s*["']?bearer\s+/i.test(repoMcp)) {
+  } else if (hasLiteralBearer(withoutKeyHelper(repoMcp))) {
     failures.push(`${repoMcpPath} contains a literal bearer credential`);
   } else if (!hasHttpMcpServer(repoMcp)) {
     failures.push(`${repoMcpPath} has no HTTP MCP server; run \`init\` in this repo`);
@@ -1926,7 +1957,7 @@ function needsHookKey(opts: Options): boolean {
  * (Plain `--codex` mints nothing since 0.3.0: Codex signs in with OAuth.)
  */
 async function withCodexToken(opts: Options, credential: string, bundle: HarnessBundle): Promise<InstallBundle> {
-  if (!needsHookKey(opts) || !opts.explicitMintToken || opts.dryRun) return bundle;
+  if (!needsHookKey(opts) || !(opts.explicitMintToken || opts.keyOnly) || opts.dryRun) return bundle;
   try {
     const second = await fetchBundle(opts.baseUrl, credential, { mintToken: true });
     return { ...bundle, codexToken: second.token };
@@ -1975,11 +2006,38 @@ async function getBundle(opts: Options): Promise<InstallBundle> {
   const mintToken = opts.mintToken && !opts.dryRun;
   if (opts.token) {
     log(`Using the token supplied on the command line (skipping login).`);
-    return withCodexToken(opts, opts.token, await fetchBundle(opts.baseUrl, opts.token, { mintToken }));
+    let bundle = await fetchBundle(opts.baseUrl, opts.token, { mintToken });
+    if (keyOnlyServer(bundle) && keyOnlyNeedsMcpKey(opts)) {
+      // A key-only server (self-host lab F32): no host can sign in, so the run mints the MCP key that
+      // --mint-token would, for Claude Code (keyonly.ts) and Codex alike. Not on a --dry-run (getBundle's
+      // rule above): the preview plans the files with a placeholder.
+      opts.keyOnly = true;
+      opts.mintToken = true;
+      if (opts.codex) opts.explicitMintToken = true;
+      log("This ProofMEM takes keys only (no sign-in): each agent gets a key in an owner-only file on this machine.");
+      // Refuse an in-repo key file BEFORE minting, so a refusal never leaves a live, unsaved key behind.
+      if (claudeCodeTarget(opts) && pathInside(opts.dir, mcpKeyPath())) {
+        fail(
+          `PROOFMEM_HOME puts Claude Code's MCP key at ${mcpKeyPath()}, inside ${opts.dir}. A key never goes in a\n` +
+            "repository: point PROOFMEM_HOME outside it (or unset it for ~/.proofmem) and run init again. Nothing was minted."
+        );
+      }
+      if (!opts.dryRun && !bundle.token) bundle = await fetchBundle(opts.baseUrl, opts.token, { mintToken: true });
+    }
+    return withCodexToken(opts, opts.token, bundle);
   }
 
   log(`Discovering ${opts.baseUrl}…`);
-  const meta = await discover(opts.baseUrl);
+  let meta: Awaited<ReturnType<typeof discover>>;
+  try {
+    meta = await discover(opts.baseUrl);
+  } catch (e) {
+    // A key-only self-hosted ProofMEM serves no OAuth metadata: say what to do instead of a bare 404.
+    if (/^protected-resource metadata: 404\b/.test((e as Error).message)) {
+      fail(keyOnlySignInMessage(opts.baseUrl, harnessConsoleUrl(opts.baseUrl)));
+    }
+    throw e;
+  }
   const clientId = await registerClient(meta, opts.clientId);
 
   let tokens: TokenResponse;
@@ -2114,6 +2172,12 @@ function planAll(
     const [firstKey] = Object.keys(servers);
     if (firstKey) servers = { [opts.serverName]: servers[firstKey] };
   }
+  if (opts.keyOnly) {
+    // A key-only server: Claude Code reads its key through the helper (keyonly.ts); the entry still
+    // carries no key and no per-user path, so .mcp.json stays safe to commit.
+    const [firstKey] = Object.keys(servers);
+    if (firstKey) servers = { ...servers, [firstKey]: keyOnlyClaudeEntry(servers[firstKey]) };
+  }
   if (claudeCodeTarget(opts)) {
     const mcpPath = join(opts.dir, ".mcp.json");
     changes.push(planMcpJson(mcpPath, readIfExists(mcpPath), servers));
@@ -2172,6 +2236,24 @@ function planAll(
       const envPath = join(codexHome, ".env");
       changes.push(
         planEnvVar(envPath, readIfExists(envPath), TOKEN_ENV_VAR, codexToken ?? tokenValue, LEGACY_TOKEN_ENV_VARS)
+      );
+    }
+
+    // A key-only server: Claude Code's MCP key, read by its headersHelper (keyonly.ts). The same key
+    // as Codex's when both are configured: one MCP key per machine, separate from the hook key.
+    if (opts.keyOnly && claudeCodeTarget(opts)) {
+      const mcpKey = codexEnvToken(bundle, opts)?.value;
+      if (!opts.dryRun && !mcpKey) {
+        fail("this ProofMEM takes keys only, but the server returned no MCP key; refusing to write a placeholder.");
+      }
+      const file = mcpKeyPath();
+      changes.push(
+        planCredentialFile(
+          file,
+          readIfExists(file),
+          mcpKey ?? tokenValue,
+          "ProofMEM MCP key for Claude Code: owner-only, read by the 'headersHelper' in .mcp.json, never in a repo"
+        )
       );
     }
 
@@ -2310,6 +2392,12 @@ function assertNoSecret2(c: FileChange, opts: Options): void {
     allowedCredentialStores.add(join(codexHomeDir(), ".env"));
   }
   if (needsHookKey(opts)) allowedCredentialStores.add(hookKeyPath());
+  if (opts.keyOnly && claudeCodeTarget(opts)) {
+    // Claude Code's MCP key on a key-only server (keyonly.ts), and only outside the repository: a
+    // PROOFMEM_HOME pointed into opts.dir must still be refused like any other repo file.
+    const keyFile = mcpKeyPath();
+    if (!pathInside(opts.dir, keyFile)) allowedCredentialStores.add(keyFile);
+  }
   if (allowedCredentialStores.has(c.path)) return;
   assertNoSecret(c);
 }
@@ -2367,7 +2455,17 @@ function printNextSteps(
   console.log("Done.\n");
   let step = 0;
   const next = (): string => `${(step += 1)}.`;
-  if (claudeCodeTarget(opts)) {
+  if (claudeCodeTarget(opts) && opts.keyOnly) {
+    console.log("  This ProofMEM takes keys only, so Claude Code reads its key from an owner-only file:");
+    console.log(`  ${mcpKeyPath()}, through the 'headersHelper' in .mcp.json. The file .mcp.json carries`);
+    console.log("  no key and no path of yours, so it is safe to commit; each developer runs init for their own key.");
+    console.log("  The helper runs `node`, so node must be on the PATH Claude Code starts with.");
+    if ((process.env["PROOFMEM_HOME"] ?? "").trim()) {
+      console.log("  PROOFMEM_HOME is set in this shell: Claude Code must see the same value (set it where your");
+      console.log("  editor or terminal starts), or its helper looks in ~/.proofmem and the server fails to connect.");
+    }
+    console.log("");
+  } else if (claudeCodeTarget(opts)) {
     console.log("  Your .mcp.json carries no token — OAuth-capable hosts authenticate on first use");
     console.log("  and keep their own credentials. It is safe to commit.\n");
     console.log(`  ${next()} Open ${opts.dir} in your editor`);
@@ -2383,6 +2481,11 @@ function printNextSteps(
     const serverName = opts.serverName ?? Object.keys(bundle.mcp_json.mcpServers)[0] ?? "proofmem";
     console.log(`  ${next()} Sign Codex in once: codex mcp login ${serverName}`);
     console.log("     (a browser opens; Codex keeps the credential, so nothing secret is written here)");
+  }
+  if (opts.keyOnly && (opts.copilot || opts.antigravity)) {
+    console.log("  NOTE This ProofMEM takes keys only, and this version does not yet give Copilot or Antigravity");
+    console.log("       MCP a key: their 'mem' server will ask for a sign-in that this server does not offer.");
+    console.log("       Their memory hooks work (they read the hook key).");
   }
   if (opts.copilot) {
     const serverName = opts.serverName ?? Object.keys(bundle.mcp_json.mcpServers)[0] ?? "proofmem";

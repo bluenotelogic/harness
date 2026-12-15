@@ -6,6 +6,38 @@ release may contain breaking changes; they are listed first.
 
 ## [Unreleased]
 
+## [0.5.6] - 2026-12-15
+
+### Fixed
+- **`doctor` no longer fails a correct install on a self-hosted ProofMEM that takes keys only.** There,
+  `init` gives Claude Code a `headersHelper` that reads `~/.proofmem/mcp-token` when Claude Code starts,
+  and doctor read the helper's own code as a key pasted into `.mcp.json` ("contains a literal bearer
+  credential"). Doctor now leaves out only that exact helper; a changed helper, a pasted key and a plain
+  bearer header are still flagged (self-host F43, #15). 0.5.5 was not published; this release replaces it.
+
+## [0.5.5] - 2026-12-13
+
+### Fixed
+- **Claude Code and Codex now connect to a self-hosted ProofMEM that takes keys only.** A default
+  self-hosted ProofMEM (`CAVEAUMEM_MCP_AUTH=bearer`) offers no sign-in, but `init` wrote Claude Code a
+  tokenless entry that failed on every start ("Dynamic Client Registration rejected (HTTP 404)"),
+  and Codex connected only if you happened to pass `--mint-token`. When the server says so in its
+  bundle (`auth.mcp_auth: "bearer"`, ProofMEM with the matching change), `init --token <console
+  Harness key>` now mints one MCP key into `~/.proofmem/mcp-token` (owner-only) and gives Claude
+  Code's entry a `headersHelper` that reads it. `.mcp.json` still carries no key and no path of
+  yours, so it stays safe to commit; each developer runs `init` for their own key. Codex gets the
+  same key in `~/.codex/.env`, as `--mint-token` would. `--dry-run` still mints nothing. Copilot and
+  Antigravity MCP are not given a key yet; `init` says so. Servers that offer sign-in are unchanged.
+- **Signing in to such a server now says what to do.** `init` without `--token` (and `--device`)
+  stopped at "protected-resource metadata: 404". It now says the server offers no sign-in and
+  points to the console's Harness page and `--token`, after asking you to check `--url` first (a
+  mistyped address gives the same 404).
+- **The MCP key never lands in a repository, even through a symlink.** The in-repo check compares real
+  paths (a `PROOFMEM_HOME` reached through a symlink or a differently-cased path is caught), and it
+  runs before the key is minted, so a refusal no longer leaves a live, unsaved key on the server.
+- **Next steps say what Claude Code needs to read the key:** `node` on the PATH it starts with, and the
+  same `PROOFMEM_HOME` when one is set.
+
 ## [0.5.4] - 2026-12-12
 
 ### Fixed

@@ -13,12 +13,13 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { createHash } from "node:crypto";
 import { execFile, execFileSync, spawn, spawnSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, readFileSync, readdirSync, existsSync, writeFileSync, statSync, rmSync, renameSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, readdirSync, existsSync, writeFileSync, statSync, rmSync, renameSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, delimiter, isAbsolute, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { findRepoRoot } from "../dist/manifest.js";
+import { pathInside } from "../dist/keyonly.js";
 
 const CLI = fileURLToPath(new URL("../dist/index.js", import.meta.url));
 
@@ -3012,4 +3013,248 @@ test("a mixed run without --token reaches the real sign-in (discovery), where an
   assert.equal(r.code, 0, r.stdout + r.stderr);
   assert.ok(server.seen.requests.length > 0 && server.seen.bootstrapAuth.length === 1, "it signed in and fetched the bundle");
   assert.ok(existsSync(join(dir, ".mcp.json")));
+});
+
+// ---- Key-only ProofMEM (self-hosted appliance, CAVEAUMEM_MCP_AUTH=bearer; self-host lab F32) ------
+//
+// Such a server's bundle says auth.mcp_auth "bearer": no host can sign in. init must give Claude Code
+// a key through a headersHelper (keyonly.ts) and Codex its PROOFMEM_TOKEN, without being asked, and
+// without putting a key or a per-user path in the committed .mcp.json.
+
+const KEY_ONLY_BUNDLE = {
+  ...BUNDLE,
+  endpoint: { ...BUNDLE.endpoint, resource_metadata: null },
+  auth: { mcp_auth: "bearer", preferred: "token", oauth_hosts: [], token_hosts: ["claude-code", "codex", "ci"] },
+};
+
+/** A key-only server: every request recorded; each mint_token=1 mints a numbered key. */
+function keyOnlyServerStub() {
+  const state = { mints: 0, calls: [] };
+  state.handler = (req, res) => {
+    if (!req.url.startsWith("/api/harness_bootstrap.php")) {
+      res.writeHead(404).end("no"); // includes /.well-known/oauth-protected-resource
+      return;
+    }
+    if (req.headers.authorization !== "Bearer cmem_stub_token_for_tests") {
+      res.writeHead(401).end("bad token");
+      return;
+    }
+    const mint = new URL(req.url, "http://x").searchParams.get("mint_token") === "1";
+    state.calls.push(mint ? "mint" : "plain");
+    if (!mint) {
+      res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(KEY_ONLY_BUNDLE));
+      return;
+    }
+    state.mints += 1;
+    const token = { value: `cmem_minted_${state.mints}_abcdef0123456789`, label: "t", expires_at: MINT_EXPIRES_SERVER };
+    res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ ...KEY_ONLY_BUNDLE, token }));
+  };
+  return state;
+}
+
+/** Run a headersHelper command the way a host would: through the platform shell. */
+function runHelper(command, env) {
+  return spawnSync(command, { shell: true, encoding: "utf8", env: { ...process.env, ...env } });
+}
+
+test("key-only server: Claude Code gets a headersHelper entry and an owner-only key file; .mcp.json stays keyless", async () => {
+  const stub = keyOnlyServerStub();
+  await withServer(stub.handler, async (url) => {
+    const dir = mkdtempSync(join(tmpdir(), "bnl-cli-"));
+    const env = isolatedHome();
+    const r = await run(["init", "--url", url, "--token", "cmem_stub_token_for_tests", "--dir", dir], env);
+    assert.equal(r.code, 0, r.stderr);
+    assert.equal(stub.mints, 1, "exactly one key is minted, for Claude Code");
+    assert.match(r.stderr + r.stdout, /takes keys only/);
+
+    const raw = readFileSync(join(dir, ".mcp.json"), "utf8");
+    assert.doesNotMatch(raw, /cmem_|mcp_[A-Za-z0-9]{16}/, "no key in a repo file");
+    assert.ok(!raw.includes(env.HOME) && !raw.includes(env.PROOFMEM_HOME), "no per-user path in a repo file");
+    const entry = JSON.parse(raw).mcpServers.proofmem;
+    assert.equal(entry.url, "https://proofmem.com/mcp");
+    assert.equal(typeof entry.headersHelper, "string");
+
+    const keyFile = join(env.PROOFMEM_HOME, "mcp-token");
+    assert.equal(readFileSync(keyFile, "utf8").trim(), "cmem_minted_1_abcdef0123456789");
+    assertOwnerOnly(keyFile, "mcp-token");
+    assert.equal(existsSync(join(env.CODEX_HOME, ".env")), false, "no Codex env file when Codex is not configured");
+
+    // The helper, run as Claude Code runs it, prints the header from that file.
+    const h = runHelper(entry.headersHelper, { PROOFMEM_HOME: env.PROOFMEM_HOME });
+    assert.equal(h.status, 0, h.stderr);
+    assert.deepEqual(JSON.parse(h.stdout), { Authorization: "Bearer cmem_minted_1_abcdef0123456789" });
+    assert.match(r.stdout, /safe to commit/);
+  });
+});
+
+test("key-only server: doctor accepts init's own key helper but still flags a key written into .mcp.json (F43)", async () => {
+  const stub = keyOnlyServerStub();
+  await withServer(stub.handler, async (url) => {
+    const dir = mkdtempSync(join(tmpdir(), "bnl-cli-"));
+    const env = isolatedHome();
+    const r = await run(["init", "--url", url, "--token", "cmem_stub_token_for_tests", "--dir", dir], env);
+    assert.equal(r.code, 0, r.stderr);
+
+    // The file init wrote: its helper builds "Bearer "+k at run time, and that is not a pasted key.
+    const clean = await run(["doctor", "--claude", "--dir", dir], env);
+    assert.doesNotMatch(clean.stdout + clean.stderr, /literal bearer credential/);
+
+    // A hand-edited helper that carries the key itself is still caught, and the key is never echoed.
+    const mcpPath = join(dir, ".mcp.json");
+    const parsed = JSON.parse(readFileSync(mcpPath, "utf8"));
+    const literal = "cmem_pasted_secret_0123456789abcdef";
+    parsed.mcpServers.proofmem.headersHelper = `echo '{"Authorization":"Bearer ${literal}"}'`;
+    writeFileSync(mcpPath, JSON.stringify(parsed, null, 2) + "\n", "utf8");
+    const pasted = await run(["doctor", "--claude", "--dir", dir], env);
+    assert.notEqual(pasted.code, 0);
+    assert.match(pasted.stderr, /\.mcp\.json contains a literal bearer credential/);
+    assert.doesNotMatch(pasted.stdout + pasted.stderr, new RegExp(literal));
+
+    // A plain header with a bearer but no recognisable key is caught too (the Authorization test).
+    delete parsed.mcpServers.proofmem.headersHelper;
+    parsed.mcpServers.proofmem.headers = { Authorization: "Bearer not-a-cmem-shaped-secret" };
+    writeFileSync(mcpPath, JSON.stringify(parsed, null, 2) + "\n", "utf8");
+    const header = await run(["doctor", "--claude", "--dir", dir], env);
+    assert.notEqual(header.code, 0);
+    assert.match(header.stderr, /\.mcp\.json contains a literal bearer credential/);
+  });
+});
+
+test("key-only server: the helper resolves ~/.proofmem without PROOFMEM_HOME and fails closed with no key file", () => {
+  const home = mkdtempSync(join(tmpdir(), "bnl-home-"));
+  mkdirSync(join(home, ".proofmem"));
+  writeFileSync(join(home, ".proofmem", "mcp-token"), "cmem_from_home_abcdef0123456789\n");
+  return import("../dist/keyonly.js").then(({ CLAUDE_KEY_HELPER }) => {
+    const ok = runHelper(CLAUDE_KEY_HELPER, { HOME: home, USERPROFILE: home, PROOFMEM_HOME: "" });
+    assert.equal(ok.status, 0, ok.stderr);
+    assert.deepEqual(JSON.parse(ok.stdout), { Authorization: "Bearer cmem_from_home_abcdef0123456789" });
+    const empty = mkdtempSync(join(tmpdir(), "bnl-home-"));
+    const missing = runHelper(CLAUDE_KEY_HELPER, { HOME: empty, USERPROFILE: empty, PROOFMEM_HOME: "" });
+    assert.notEqual(missing.status, 0, "no key file: no header at all, never an empty bearer");
+    assert.equal(missing.stdout, "");
+  });
+});
+
+test("key-only server: --codex --hooks --claude gives Codex and Claude Code one MCP key and the hooks their own", async () => {
+  const stub = keyOnlyServerStub();
+  await withServer(stub.handler, async (url) => {
+    const dir = mkdtempSync(join(tmpdir(), "bnl-cli-"));
+    const env = isolatedHome();
+    const r = await run([
+      "init", "--url", url, "--token", "cmem_stub_token_for_tests", "--dir", dir, "--codex", "--hooks", "--claude", "--no-skills",
+    ], env);
+    assert.equal(r.code, 0, r.stderr);
+    assert.equal(stub.mints, 2, "the hook key, then the MCP key");
+    const hookKey = readFileSync(join(env.PROOFMEM_HOME, "hook-token"), "utf8").trim();
+    const mcpKey = readFileSync(join(env.PROOFMEM_HOME, "mcp-token"), "utf8").trim();
+    const codexKey = /PROOFMEM_TOKEN=(\S+)/.exec(readFileSync(join(env.CODEX_HOME, ".env"), "utf8"))?.[1];
+    assert.match(hookKey, /^cmem_minted_1_/);
+    assert.match(mcpKey, /^cmem_minted_2_/);
+    assert.equal(codexKey, mcpKey, "Codex and Claude Code share the MCP key");
+    const toml = readFileSync(join(env.CODEX_HOME, "config.toml"), "utf8");
+    assert.match(toml, /bearer_token_env_var = "PROOFMEM_TOKEN"/, "Codex reads the key without --mint-token");
+    assert.doesNotMatch(toml, /cmem_/);
+    assert.ok(JSON.parse(readFileSync(join(dir, ".mcp.json"), "utf8")).mcpServers.proofmem.headersHelper);
+  });
+});
+
+test("key-only server: --dry-run mints nothing, writes nothing, and shows the key file it would create", async () => {
+  const stub = keyOnlyServerStub();
+  await withServer(stub.handler, async (url) => {
+    const dir = mkdtempSync(join(tmpdir(), "bnl-cli-"));
+    const env = isolatedHome();
+    const r = await run(["init", "--url", url, "--token", "cmem_stub_token_for_tests", "--dir", dir, "--codex", "--claude", "--dry-run"], env);
+    assert.equal(r.code, 0, r.stderr);
+    assert.deepEqual(stub.calls, ["plain"], "one plain bootstrap request, no mint");
+    assert.match(r.stdout, /create .*mcp-token/);
+    assert.match(r.stdout, /headersHelper/);
+    assert.equal(existsSync(join(dir, ".mcp.json")), false);
+    assert.equal(existsSync(join(env.PROOFMEM_HOME, "mcp-token")), false);
+  });
+});
+
+test("a sign-in server keeps the tokenless entry: no helper, no key file, no extra mint", async () => {
+  const stub = countingMints();
+  await withServer(stub.handler, async (url) => {
+    const dir = mkdtempSync(join(tmpdir(), "bnl-cli-"));
+    const env = isolatedHome();
+    const r = await run(["init", "--url", url, "--token", "cmem_stub_token_for_tests", "--dir", dir], env);
+    assert.equal(r.code, 0, r.stderr);
+    assert.equal(stub.mints, 0);
+    assert.deepEqual(JSON.parse(readFileSync(join(dir, ".mcp.json"), "utf8")), {
+      mcpServers: { proofmem: { type: "http", url: "https://proofmem.com/mcp" } },
+    });
+    assert.equal(existsSync(join(env.PROOFMEM_HOME, "mcp-token")), false);
+  });
+});
+
+test("signing in to a key-only server says to use a console Harness key, not a bare 404", async () => {
+  const stub = keyOnlyServerStub();
+  await withServer(stub.handler, async (url) => {
+    const dir = mkdtempSync(join(tmpdir(), "bnl-cli-"));
+    const r = await run(["init", "--url", url, "--device", "--no-browser", "--dir", dir]);
+    assert.notEqual(r.code, 0);
+    assert.match(r.stderr, /offers no sign-in/);
+    assert.match(r.stderr, /check that --url is right/);
+    assert.match(r.stderr, /app\/harness\.php/);
+    assert.match(r.stderr, /--token/);
+    assert.equal(existsSync(join(dir, ".mcp.json")), false);
+  });
+});
+
+test("key-only server: a PROOFMEM_HOME inside the repository is refused for the MCP key", async () => {
+  const stub = keyOnlyServerStub();
+  await withServer(stub.handler, async (url) => {
+    const dir = mkdtempSync(join(tmpdir(), "bnl-cli-"));
+    const env = { ...isolatedHome(), PROOFMEM_HOME: join(dir, ".proofmem") };
+    const r = await run(["init", "--url", url, "--token", "cmem_stub_token_for_tests", "--dir", dir], env);
+    assert.notEqual(r.code, 0);
+    assert.match(r.stderr, /A key never goes in a\s+repository/);
+    assert.equal(stub.mints, 0, "refused before minting: no live key is left behind on the server");
+    assert.equal(existsSync(join(dir, ".proofmem", "mcp-token")), false);
+  });
+});
+
+test("key-only server: a PROOFMEM_HOME that reaches the repository through a symlink is refused too", async (t) => {
+  const stub = keyOnlyServerStub();
+  await withServer(stub.handler, async (url) => {
+    const dir = mkdtempSync(join(tmpdir(), "bnl-cli-"));
+    mkdirSync(join(dir, "keys"));
+    const link = join(mkdtempSync(join(tmpdir(), "bnl-link-")), "home");
+    try {
+      symlinkSync(join(dir, "keys"), link, "junction");
+    } catch {
+      t.skip("this machine cannot make a symlink");
+      return;
+    }
+    const env = { ...isolatedHome(), PROOFMEM_HOME: link };
+    const r = await run(["init", "--url", url, "--token", "cmem_stub_token_for_tests", "--dir", dir], env);
+    assert.notEqual(r.code, 0);
+    assert.match(r.stderr, /A key never goes in a\s+repository/);
+    assert.equal(stub.mints, 0);
+    assert.equal(existsSync(join(dir, "keys", "mcp-token")), false);
+  });
+});
+
+test("pathInside compares real paths, folds case where the filesystem does, and treats ..foo as inside", () => {
+  const dir = mkdtempSync(join(tmpdir(), "bnl-inside-"));
+  assert.equal(pathInside(dir, join(dir, "a", "mcp-token")), true);
+  assert.equal(pathInside(dir, dir), true);
+  assert.equal(pathInside(dir, join(dir, "..foo", "mcp-token")), true, "a folder named ..foo is inside");
+  assert.equal(pathInside(dir, join(tmpdir(), "elsewhere", "mcp-token")), false);
+  assert.equal(pathInside(dir, join(dir, "..", "sibling", "mcp-token")), false);
+  const upper = join(dir.toUpperCase(), "mcp-token");
+  assert.equal(pathInside(dir, upper, "win32"), true, "case-insensitive on Windows");
+  assert.equal(pathInside(dir, upper, "darwin"), true, "case-insensitive on macOS");
+});
+
+test("key-only server: next steps say node must be on Claude Code's PATH and PROOFMEM_HOME must reach it", async () => {
+  const stub = keyOnlyServerStub();
+  await withServer(stub.handler, async (url) => {
+    const dir = mkdtempSync(join(tmpdir(), "bnl-cli-"));
+    const r = await run(["init", "--url", url, "--token", "cmem_stub_token_for_tests", "--dir", dir], isolatedHome());
+    assert.equal(r.code, 0, r.stderr);
+    assert.match(r.stdout, /node must be on the PATH Claude Code starts with/);
+    assert.match(r.stdout, /PROOFMEM_HOME is set in this shell/);
+  });
 });
