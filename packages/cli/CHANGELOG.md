@@ -6,6 +6,36 @@ release may contain breaking changes; they are listed first.
 
 ## [Unreleased]
 
+## [0.5.7] - 2026-12-16
+
+### Changed (breaking)
+- **`--egress-allowlist` now asks a person before it adds anything.** The allowlist decides where coding
+  agents on the machine may push code, and an agent could clone a repository from a host it chose, run
+  `init --egress-allowlist` in it, and so allow that host. `init` now shows the entries it would add and
+  the file, and writes them only after someone types `yes` in an interactive terminal. With no terminal
+  (an agent or a script ran it) or any other answer, it refuses before anything is installed or anyone
+  signs in, and changes nothing. No flag or environment variable skips the question. `--dry-run` still
+  shows the list without a terminal, and a re-run with nothing new to add asks nothing. A script that ran
+  `init --egress-allowlist` unattended now fails: edit the allowlist file instead (see
+  [Egress guard](README.md#egress-guard)).
+
+### Security
+- **The egress guard refuses an agent that runs the installer to widen the allowlist.** However it is
+  started (`bnl-harness`, `npx`, `pnpx`, `bunx`, `npm exec`, `pnpm dlx`, `yarn dlx` or `node` with the
+  CLI script), `--egress-allowlist`, `--company` and the `egress` commands that add trust are refused
+  from every agent: only a person runs them, in their own terminal. `--dry-run`, `doctor` and
+  `init --egress-guard` are still allowed. The guard also now judges the command strings in
+  `npx -c` / `--call` and `npm exec -c`, and the command after `npx -p <package>`, which it used to
+  miss. (Vendored from bnl/caveau-harness cc1b490.)
+
+### Changed
+- **Claude Code in auto mode: clean session-taint asks go to Claude Code's own checker.** In auto mode
+  a hook "ask" always opened a dialog, so a session that had read clean third-party content asked
+  about every `ssh` as root or push to main. When every read that tainted the session scanned clean,
+  the guard now leaves the decision to Claude Code's auto mode checker and logs it as "deferred".
+  Suspect reads still ask, shield hits still refuse, and Codex, Antigravity, Copilot and other Claude
+  Code modes are unchanged. `EGRESS_TAINT_IN_AUTO=ask` restores the old behaviour.
+
 ## [0.5.6] - 2026-12-15
 
 ### Fixed

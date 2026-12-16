@@ -609,8 +609,11 @@ every agent that runs the guard:
 
 `init` reads the repository's remotes and says which entries it would add. It writes them only
 when you pass `--egress-allowlist`, and then it only adds: entries you wrote, other keys and their
-order are kept, and a file it cannot read is refused, never replaced. Run it in each repository
-you push from, or edit the file yourself:
+order are kept, and a file it cannot read is refused, never replaced. Because the list decides where
+agents may send code, `--egress-allowlist` first shows the entries it would add and writes them only
+after you type `yes` in a terminal. Run by an agent or a script (no terminal), it refuses and changes
+nothing; `--dry-run` shows the list without a terminal. Run it in each repository you push from, or
+edit the file yourself:
 
 ```bash
 npx @bluenotelogic/harness init --antigravity --harness-home /path/to/caveau-harness-v2 --egress-allowlist
@@ -679,7 +682,7 @@ server enforces each token's scopes, and no ProofMEM token can read the vault.
 | `--antigravity` | Install the ProofMEM Antigravity plugin, at user level (mints the same shared hook key) |
 | `--antigravity-home <dir>` | Override Antigravity config home (default `~/.gemini/config`) |
 | `--verify-gate` | Antigravity: run the open project's build/test/lint when the agent stops (off by default) |
-| `--egress-allowlist` | `init`: add this repository's remotes (`host/owner`) to the egress guard's allowlist, `~/.claude/security/egress-allowlist.json`. It only adds entries; without the flag, `init` says what it would add. See [Egress guard](#egress-guard) |
+| `--egress-allowlist` | `init`: add this repository's remotes (`host/owner`) to the egress guard's allowlist, `~/.claude/security/egress-allowlist.json`. It only adds entries, and only after you type `yes` in a terminal; without the flag, `init` says what it would add. See [Egress guard](#egress-guard) |
 | `--egress-guard` | `init`: install the egress guard in Claude Code, at user level (alone, with `--git-backstop` and `--egress-allowlist`, it needs no account and no sign-in), as the local plugin `proofmem-guard@proofmem-local` in `~/.proofmem/claude-plugins`, registered and enabled through `claude plugin`. Left out when Claude Code's `settings.json` already runs an egress guard. See [Egress guard](#egress-guard) |
 | `--git-backstop` | `init`: (alone, or with `--egress-guard`, it needs no account and no sign-in) check every git push on the machine, from any tool or terminal: a pre-push hook in `~/.proofmem/git-backstop/hooks`, set as git's global `core.hooksPath`, with pass-through hooks that keep each repository's own hooks running. Refused when the global `core.hooksPath` is already something else. See [Egress guard](#egress-guard) |
 | `--harness-home <dir>` | Materialize hosted model routing into `<dir>/state/routing/` |

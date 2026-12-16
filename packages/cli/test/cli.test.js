@@ -143,6 +143,25 @@ function run(args, env = {}, cwd = undefined) {
   });
 }
 
+/** Loaded with --import: the child CLI sees a terminal on stdin and stdout (fixtures/person-at-terminal.mjs). */
+const PERSON_AT_TERMINAL = new URL("./fixtures/person-at-terminal.mjs", import.meta.url).href;
+
+/**
+ * Run the CLI as a person at a terminal who types `answer`. --egress-allowlist asks before it adds
+ * anything (src/terminal.ts); `run` has no terminal, so there it refuses.
+ */
+function runAsPerson(args, env = {}, answer = "yes\n", cwd = undefined) {
+  return new Promise((resolve) => {
+    const child = execFile(
+      process.execPath,
+      ["--import", PERSON_AT_TERMINAL, CLI, ...args],
+      { env: { ...process.env, ...isolatedHome(), ...env }, cwd },
+      (err, stdout, stderr) => resolve({ code: err?.code ?? 0, stdout, stderr })
+    );
+    child.stdin.end(answer);
+  });
+}
+
 function writeHealthyDoctorFixture(repoDir, codexHome, harnessHome) {
   writeFileSync(
     join(codexHome, "config.toml"),
@@ -2534,8 +2553,9 @@ test("--egress-allowlist creates the allowlist, then only adds to it; the plugin
     assert.ok(dry.stdout.includes(allowlist), "the dry run shows the file it would create");
     assert.equal(existsSync(allowlist), false, "--dry-run writes nothing");
 
-    const first = await run(agInit(url, fixture, ["--egress-allowlist"]), fixture.env);
+    const first = await runAsPerson(agInit(url, fixture, ["--egress-allowlist"]), fixture.env);
     assert.equal(first.code, 0, first.stderr);
+    assert.match(flatText(first.stdout), /--egress-allowlist would let coding agents on this machine push code to: git\.acme\.example\/acme It adds them to .* Type "yes" to add them:/);
     const created = JSON.parse(readFileSync(allowlist, "utf8"));
     assert.deepEqual(created.git, ["git.acme.example/acme"]);
     assert.deepEqual(created.hosts, []);
@@ -2550,6 +2570,7 @@ test("--egress-allowlist creates the allowlist, then only adds to it; the plugin
     const edited = { note: "mine", git: ["git.acme.example/acme", "github.com/acme"], hosts: ["*.acme.example"], ioc: [] };
     writeFileSync(allowlist, `${JSON.stringify(edited, null, 2)}\n`, "utf8");
     const before = readFileSync(allowlist, "utf8");
+    // Nothing to add, so nothing to ask: this run has no terminal, and that is fine.
     assert.equal((await run(agInit(url, fixture, ["--egress-allowlist"]), fixture.env)).code, 0);
     assert.equal(readFileSync(allowlist, "utf8"), before);
     execFileSync("git", ["-C", fixture.dir, "remote", "add", "tools", "git@git.acme.example:tools/build.git"], { env: { ...process.env, ...fixture.env } });
@@ -2559,11 +2580,48 @@ test("--egress-allowlist creates the allowlist, then only adds to it; the plugin
     assert.match(flatText(plain.stdout), /It adds git\.acme\.example\/tools to /);
     assert.equal(pluginConfigOf(fixture).egressMissingAllowlist, undefined);
 
-    assert.equal((await run(agInit(url, fixture, ["--egress-allowlist"]), fixture.env)).code, 0);
+    assert.equal((await runAsPerson(agInit(url, fixture, ["--egress-allowlist"]), fixture.env)).code, 0);
     const merged = JSON.parse(readFileSync(allowlist, "utf8"));
     assert.deepEqual(Object.keys(merged), ["note", "git", "hosts", "ioc"]);
     assert.deepEqual(merged.git, ["git.acme.example/acme", "github.com/acme", "git.acme.example/tools"]);
     assert.deepEqual(merged.hosts, ["*.acme.example"]);
+  });
+});
+
+test("--egress-allowlist asks a person at a terminal: with no terminal, or no \"yes\", nothing is written and no one signs in", async () => {
+  const calls = [];
+  await withServer(trackingBootstrapHandler(calls), async (url) => {
+    const fixture = antigravityFixture();
+    const allowlist = egressRepo(fixture, [["origin", "https://git.acme.example/acme/app.git"]]);
+
+    // An agent or a script started it: there is no terminal to ask in, so it refuses without asking.
+    const piped = await run(agInit(url, fixture, ["--egress-allowlist"]), fixture.env);
+    assert.equal(piped.code, 1, piped.stdout + piped.stderr);
+    assert.match(flatText(piped.stderr), /a person confirms it in a terminal\. This run has no terminal to ask in .*nothing was changed\. Run it yourself in a terminal\./);
+    assert.doesNotMatch(piped.stdout, /Type "yes"/, "nothing is asked where no one can answer");
+    assert.equal(existsSync(allowlist), false);
+
+    // A person who answers anything but "yes", or whose input ends, saw the list and changed nothing.
+    for (const answer of ["no\n", "y\n", "yes please\n", "\n", ""]) {
+      const declined = await runAsPerson(agInit(url, fixture, ["--egress-allowlist"]), fixture.env, answer);
+      assert.equal(declined.code, 1, `answer ${JSON.stringify(answer)}: ${declined.stdout}${declined.stderr}`);
+      assert.match(flatText(declined.stdout), /push code to: git\.acme\.example\/acme It adds them to /);
+      assert.match(flatText(declined.stderr), /--egress-allowlist was not confirmed .*nothing was changed/);
+      assert.equal(existsSync(allowlist), false, `answer ${JSON.stringify(answer)}`);
+    }
+    assert.deepEqual(calls, [], "a refused run never signs in");
+    assert.equal(existsSync(join(fixture.configHome, "plugins", "proofmem")), false, "nor installs anything");
+
+    // A dry run needs no terminal: it shows what it would add and writes nothing.
+    const dry = await run(agInit(url, fixture, ["--egress-allowlist", "--dry-run"]), fixture.env);
+    assert.equal(dry.code, 0, dry.stdout + dry.stderr);
+    assert.ok(dry.stdout.includes(allowlist));
+    assert.equal(existsSync(allowlist), false);
+
+    // "yes" is read without case or surrounding spaces.
+    const yes = await runAsPerson(agInit(url, fixture, ["--egress-allowlist"]), fixture.env, "  YES \n");
+    assert.equal(yes.code, 0, yes.stdout + yes.stderr);
+    assert.deepEqual(JSON.parse(readFileSync(allowlist, "utf8")).git, ["git.acme.example/acme"]);
   });
 });
 
@@ -2646,7 +2704,7 @@ test("init --codex --hooks: a hand-installed egress guard is left alone; with --
     const fresh = antigravityFixture();
     const allowlist = egressRepo(fresh, [["origin", "https://git.acme.example/acme/app.git"]]);
     const freshInit = ["init", "--url", url, "--token", "cmem_stub_token_for_tests", "--dir", fresh.dir, "--codex", "--hooks", "--egress-allowlist"];
-    const strict = await run(freshInit, fresh.env);
+    const strict = await runAsPerson(freshInit, fresh.env);
     assert.equal(strict.code, 0, strict.stderr);
     assert.deepEqual(JSON.parse(readFileSync(allowlist, "utf8")).git, ["git.acme.example/acme"]);
     const group = JSON.parse(readFileSync(join(fresh.codexHome, "hooks.json"), "utf8")).hooks.PreToolUse[0];
@@ -2729,7 +2787,7 @@ test("init --egress-guard: the plugin is written, Claude Code enables it, and th
     writeFileSync(stateFile, JSON.stringify(state));
 
     // With an allowlist the plugin's guard is strict; Claude Code is asked again, which changes nothing.
-    const strict = await run(guardInit(url, fixture, ["--egress-allowlist"]), claude.env);
+    const strict = await runAsPerson(guardInit(url, fixture, ["--egress-allowlist"]), claude.env);
     assert.equal(strict.code, 0, strict.stdout + strict.stderr);
     assert.ok(pluginHooks(fixture).hooks.PreToolUse.every((g) => g.hooks[0].command.endsWith('egress-guard.mjs" --host=claude')));
     assert.equal(claude.calls().filter((a) => a[1] !== "list").length, 4, "the rerun asked Claude Code again: marketplace add, then install");
@@ -2892,18 +2950,23 @@ function noFetchPreloadUrl() {
   return noFetchPreload;
 }
 
-/** Run the CLI with fetch() refused and logged; resolves with the result plus every URL it tried. */
-function runNoNetwork(args, env, cwd = undefined) {
+/**
+ * Run the CLI with fetch() refused and logged; resolves with the result plus every URL it tried.
+ * With `answer`, it also runs as a person at a terminal who types it (see runAsPerson).
+ */
+function runNoNetwork(args, env, cwd = undefined, answer = undefined) {
   const log = join(mkdtempSync(join(tmpdir(), "bnl-fetchlog-")), "fetch.log");
   writeFileSync(log, "");
+  const person = answer === undefined ? [] : ["--import", PERSON_AT_TERMINAL];
   return new Promise((resolve) => {
-    execFile(process.execPath, ["--import", noFetchPreloadUrl(), CLI, ...args],
+    const child = execFile(process.execPath, ["--import", noFetchPreloadUrl(), ...person, CLI, ...args],
       { cwd, env: { ...process.env, ...env, BNL_TEST_FETCH_LOG: log }, timeout: 60000 },
       (err, stdout, stderr) => resolve({
         code: err ? (typeof err.code === "number" ? err.code : 1) : 0,
         stdout, stderr,
         fetched: readFileSync(log, "utf8").split("\n").filter(Boolean),
       }));
+    if (answer !== undefined) child.stdin.end(answer);
   });
 }
 
@@ -2933,7 +2996,7 @@ test("init --egress-guard --egress-allowlist alone: still no sign-in, and the al
   const fixture = antigravityFixture();
   const allowlist = egressRepo(fixture, [["origin", "https://git.acme.example/acme/app.git"]]);
   const claude = withClaude(fixture);
-  const r = await runNoNetwork(["init", "--url", "http://127.0.0.1:9", "--dir", fixture.dir, "--egress-guard", "--egress-allowlist"], claude.env);
+  const r = await runNoNetwork(["init", "--url", "http://127.0.0.1:9", "--dir", fixture.dir, "--egress-guard", "--egress-allowlist"], claude.env, undefined, "yes\n");
   assert.equal(r.code, 0, r.stdout + r.stderr);
   assert.deepEqual(r.fetched, []);
   assert.equal(existsSync(join(fixture.dir, ".mcp.json")), false);

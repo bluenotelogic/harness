@@ -167,6 +167,7 @@ import {
 } from "./egress.js";
 import { iocFeedReport } from "./iocfeed.js";
 import { firstLinkInRepo, repoLinkRefusal, samePath } from "./repopaths.js";
+import { confirmAllowlistAddition } from "./terminal.js";
 import {
   DEFAULT_PROOFGIT_URL,
   foldChanges,
@@ -684,6 +685,12 @@ async function main(): Promise<void> {
       if (egress.error) fail(`--egress-allowlist: ${egress.error}`);
       if (!remotes.length) {
         fail(`--egress-allowlist: ${opts.dir} has no git remotes to add. Run it in the repository you push from, or pass --dir.`);
+      }
+      // Widening where agents may send code is a person's decision, typed in a terminal (terminal.ts).
+      const add = egress.proposal?.add ?? [];
+      if (add.length && !opts.dryRun) {
+        const refusal = await confirmAllowlistAddition(add, egress.file, "the same command with --dry-run");
+        if (refusal) fail(refusal);
       }
     }
   }
