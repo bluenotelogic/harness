@@ -168,6 +168,7 @@ import {
 import { iocFeedReport } from "./iocfeed.js";
 import { firstLinkInRepo, repoLinkRefusal, samePath } from "./repopaths.js";
 import { confirmAllowlistAddition } from "./terminal.js";
+import { runReview } from "./review.js";
 import {
   DEFAULT_PROOFGIT_URL,
   foldChanges,
@@ -283,6 +284,12 @@ interface Options {
   egressGuard: boolean;
   /** init: the global git pre-push backstop through core.hooksPath (backstop.ts). */
   gitBackstop: boolean;
+  /** egress review: how many days of guard logs to read (1-365). */
+  days: number | null;
+  /** egress review: add the suggested lines, after a person types "yes" in a terminal. */
+  apply: boolean;
+  /** egress review: print the review as JSON. */
+  json: boolean;
 }
 
 /**
@@ -290,6 +297,12 @@ interface Options {
  * becoming NaN — and therefore an instant timeout — would be a second, quieter version of the
  * exact failure this flag exists to fix.
  */
+function parseDays(raw: string): number {
+  const days = Number(raw);
+  if (!Number.isInteger(days) || days < 1 || days > 365) fail(`--days wants a whole number of days between 1 and 365, got: ${raw}`);
+  return days;
+}
+
 function parseTimeout(raw: string): number {
   const sec = Number(raw);
   if (!Number.isInteger(sec) || sec < 30 || sec > 3600) {
@@ -394,6 +407,9 @@ function parseArgs(argv: string[]): { command: string; opts: Options } {
     egressAllowlist: false,
     egressGuard: false,
     gitBackstop: false,
+    days: null,
+    apply: false,
+    json: false,
   };
   let command = "init";
   const rest = [...argv];
@@ -402,7 +418,7 @@ function parseArgs(argv: string[]): { command: string; opts: Options } {
 
   while (rest.length) {
     const arg = rest.shift() as string;
-    if (command === "skills" && opts.subcommand === null && !arg.startsWith("-")) {
+    if ((command === "skills" || command === "egress") && opts.subcommand === null && !arg.startsWith("-")) {
       opts.subcommand = arg;
       continue;
     }
@@ -448,6 +464,9 @@ function parseArgs(argv: string[]): { command: string; opts: Options } {
       case "--egress-allowlist": opts.egressAllowlist = true; break;
       case "--egress-guard": opts.egressGuard = true; break;
       case "--git-backstop": opts.gitBackstop = true; break;
+      case "--days": opts.days = parseDays(next()); break;
+      case "--apply": opts.apply = true; break;
+      case "--json": opts.json = true; break;
       case "-h": case "--help": command = "help"; break;
       case "-v": case "--version": command = "version"; break;
       default: fail(`unknown argument: ${arg}\nRun \`bnl-harness --help\`.`);
@@ -466,6 +485,7 @@ bnl-harness — configure this machine for ProofMEM
   npx @bluenotelogic/harness doctor [options]
   npx @bluenotelogic/harness doctor --repo [--dir <path>]
   npx @bluenotelogic/harness skills render --variant <proofmem|operator|neutral> --out <dir>
+  npx @bluenotelogic/harness egress review [--days <n>] [--json] [--apply]
 
   init and proofgit configure Claude Code (this repo's .mcp.json) when you name no agent. --codex,
   --copilot and (for init) --antigravity alone write only user-level files and need no repository;
@@ -537,6 +557,11 @@ Options
                         running). With no allowlist only known exfiltration domains are refused.
                         Refused when the global core.hooksPath is already something else
   --harness-home <dir>  Also materialize hosted routing into <dir>/state/routing/
+  egress review         What the egress guard asked about or refused on this machine, ranked, with
+                        the allowlist lines that would let it through. Reads only this machine's
+                        guard logs; sends nothing. --days <n> (default 30), --json. --apply adds the
+                        suggested lines after you read them and type "yes" in your own terminal;
+                        it only adds. Never suggested: campaign domains, paste/tunnel services
   --proofgit            init: also write the tokenless ProofGit server (what \`proofgit\` writes).
                         doctor: check it; --codex/--copilot then say which agents must have it
   --proofgit-url <base> ProofGit to sign in to (default ${DEFAULT_PROOFGIT_URL})
@@ -586,6 +611,9 @@ async function main(): Promise<void> {
       if (opts[key]) fail(`${flag} is for \`connect\`.\nRun \`bnl-harness --help\`.`);
     }
   }
+  if ((opts.days !== null || opts.apply || opts.json) && command !== "egress") {
+    fail("--days, --json and --apply are for `egress review`.");
+  }
   if (opts.repo && command !== "doctor") fail("--repo is for `doctor` (doctor --repo checks a connected repository).");
   if (opts.egressAllowlist && command !== "init") {
     fail("--egress-allowlist is for `init`: it adds the repository's remotes to the egress allowlist.");
@@ -609,6 +637,12 @@ async function main(): Promise<void> {
   if (command === "skills") { runSkills(opts); return; }
   if (command === "proofgit") { runProofgit(opts); return; }
   if (command === "connect") { runConnect(opts); return; }
+  if (command === "egress") {
+    if (opts.subcommand !== "review") fail(`unknown egress command: ${opts.subcommand ?? "(none)"}\nRun \`bnl-harness egress review\`.`);
+    const { code } = await runReview({ days: opts.days ?? 30, apply: opts.apply, json: opts.json }, await loadGuard());
+    process.exitCode = code;
+    return;
+  }
   if (command !== "init") fail(`unknown command: ${command}\nRun \`bnl-harness --help\`.`);
 
   if (opts.antigravity && !opts.harnessHome) {

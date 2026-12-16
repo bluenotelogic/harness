@@ -58,3 +58,35 @@ export async function confirmAllowlistAddition(
   const answer = (await term.ask('  Type "yes" to add them: ')).trim().toLowerCase();
   return answer === "yes" ? null : "--egress-allowlist was not confirmed (the answer was not \"yes\"), so nothing was changed.";
 }
+
+/**
+ * Show the lines `egress review --apply` would add and ask the person to type "yes". Returns null when
+ * they did, else why nothing may be written. `readOnly` is the command that shows the same list safely.
+ */
+export async function confirmTrustAddition(
+  add: { git: string[]; hosts: string[] },
+  file: string,
+  command: string,
+  readOnly: string,
+  term: Terminal = processTerminal()
+): Promise<string | null> {
+  if (!term.interactive) {
+    return (
+      `${command} decides where your coding agents may send code, so a person confirms it in a terminal. ` +
+      "This run has no terminal to ask in (an agent or a script started it), so nothing was changed. " +
+      `Run it yourself in a terminal. To see the same list without changing anything: ${readOnly}`
+    );
+  }
+  console.log("");
+  if (add.git.length) {
+    console.log("  It would let coding agents on this machine push code to:");
+    for (const entry of add.git) console.log(`    ${entry}`);
+  }
+  if (add.hosts.length) {
+    console.log("  It would let coding agents on this machine send data (uploads, ssh, network connections) to:");
+    for (const entry of add.hosts) console.log(`    ${entry}`);
+  }
+  console.log(`  It adds them to ${file}. Only add places you trust with your code.`);
+  const answer = (await term.ask('  Type "yes" to add them: ')).trim().toLowerCase();
+  return answer === "yes" ? null : `${command} was not confirmed (the answer was not "yes"), so nothing was changed.`;
+}

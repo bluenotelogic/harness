@@ -40,6 +40,7 @@ export interface GuardApi {
   parseDestination(spec: string): Destination;
   normalizeAllowlist(raw: unknown, file?: string): Allowlist;
   gitDestinationAllowed(dest: Destination, allow: Allowlist): boolean;
+  hostAllowed(host: string, allow: Allowlist): boolean;
 }
 
 /** The vendored guard, the same file every guard target installs. */
@@ -134,9 +135,15 @@ export function proposeEgress(remotes: Remote[], allowlistRaw: string | null, gu
   return proposal;
 }
 
-/** The file with `add` appended to its git list. Everything else in it is kept as it was. */
-export function mergeAllowlist(before: string | null, add: string[], file = egressAllowlistPath()): string {
+/**
+ * The file with `add` appended to its git list and `addHosts` to its hosts list. Everything else in it
+ * is kept as it was.
+ */
+export function mergeAllowlist(before: string | null, add: string[], file = egressAllowlistPath(), addHosts: string[] = []): string {
   const current = parseAllowlistFile(before, file);
+  if (addHosts.length && current["hosts"] !== undefined && !Array.isArray(current["hosts"])) {
+    throw new Error(`${file}: "hosts" is not a list; fix it by hand, nothing was changed`);
+  }
   const base: Record<string, unknown> =
     before === null ? { _readme: [...EGRESS_ALLOWLIST_README], git: [], hosts: [], ioc: [] } : { ...current };
   const git = Array.isArray(base["git"]) ? [...(base["git"] as unknown[])] : [];
@@ -148,6 +155,17 @@ export function mergeAllowlist(before: string | null, add: string[], file = egre
     }
   }
   base["git"] = git;
+  if (addHosts.length) {
+    const hosts = Array.isArray(base["hosts"]) ? [...(base["hosts"] as unknown[])] : [];
+    const haveHost = new Set(hosts.filter((h): h is string => typeof h === "string").map((h) => h.trim().toLowerCase()));
+    for (const entry of addHosts) {
+      if (!haveHost.has(entry.toLowerCase())) {
+        hosts.push(entry);
+        haveHost.add(entry.toLowerCase());
+      }
+    }
+    base["hosts"] = hosts;
+  }
   return `${JSON.stringify(base, null, 2)}\n`;
 }
 

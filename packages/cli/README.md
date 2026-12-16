@@ -638,6 +638,24 @@ keeps the setting its guard was installed with (see
 [Memory hooks in Codex](#memory-hooks-in-codex)). The guard refuses an agent's attempt to delete
 or edit the file either way.
 
+**What to add: `egress review`.** To see what the guard asked about or refused on this machine and
+which allowlist lines would have let it through:
+
+```bash
+npx @bluenotelogic/harness egress review            # the last 30 days; --days 7, --json
+```
+
+It reads only the guard's own logs on this machine (`~/.claude/state/shield/events.jsonl`, and the
+git backstop's) and sends nothing anywhere. It ranks each git owner and host by how often it caused
+a prompt (Claude Code) or a refusal (Codex, Antigravity, Copilot and the git backstop), and prints
+the `git` and `hosts` lines that would have let those through. It never suggests a known campaign
+domain or a service that takes anyone's uploads or opens a tunnel (paste sites, request bins,
+ngrok and the like). It also lists the reads that made later actions ask, without suggesting
+anything for them: no allowlist line changes those. Events from a guard that did not yet record
+destinations are only counted. To add the suggested lines, run the same command with `--apply` in
+your own terminal: it shows them and adds them only after you type `yes`, and like
+`--egress-allowlist` it only adds. The guard refuses `--apply` from every agent.
+
 **New campaign domains, daily.** About once a day the guard fetches
 `https://proofmem.com/security/ioc-feed.json` in the background and keeps the last good copy next to
 the allowlist (`ioc-feed.json`). It uses a feed only when its Ed25519 signature checks out against
@@ -683,6 +701,7 @@ server enforces each token's scopes, and no ProofMEM token can read the vault.
 | `--antigravity-home <dir>` | Override Antigravity config home (default `~/.gemini/config`) |
 | `--verify-gate` | Antigravity: run the open project's build/test/lint when the agent stops (off by default) |
 | `--egress-allowlist` | `init`: add this repository's remotes (`host/owner`) to the egress guard's allowlist, `~/.claude/security/egress-allowlist.json`. It only adds entries, and only after you type `yes` in a terminal; without the flag, `init` says what it would add. See [Egress guard](#egress-guard) |
+| `egress review` | What the egress guard asked about or refused on this machine, ranked, with the allowlist lines that would let it through. Local and read-only; `--days <n>` (default 30), `--json`. `--apply` adds the lines after you type `yes` in a terminal. See [Egress guard](#egress-guard) |
 | `--egress-guard` | `init`: install the egress guard in Claude Code, at user level (alone, with `--git-backstop` and `--egress-allowlist`, it needs no account and no sign-in), as the local plugin `proofmem-guard@proofmem-local` in `~/.proofmem/claude-plugins`, registered and enabled through `claude plugin`. Left out when Claude Code's `settings.json` already runs an egress guard. See [Egress guard](#egress-guard) |
 | `--git-backstop` | `init`: (alone, or with `--egress-guard`, it needs no account and no sign-in) check every git push on the machine, from any tool or terminal: a pre-push hook in `~/.proofmem/git-backstop/hooks`, set as git's global `core.hooksPath`, with pass-through hooks that keep each repository's own hooks running. Refused when the global `core.hooksPath` is already something else. See [Egress guard](#egress-guard) |
 | `--harness-home <dir>` | Materialize hosted model routing into `<dir>/state/routing/` |

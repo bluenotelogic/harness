@@ -19,8 +19,9 @@
 //                                    and Antigravity config, the hook key and git config ASK.
 //   PreToolUse   any tool            once a session has read untrusted content, high-impact actions ASK;
 //                                    after content that tripped the shield they are DENIED until a fresh
-//                                    session. In Claude Code auto mode, when every such read scanned clean,
-//                                    the action is left to the auto mode checker instead of asking
+//                                    session. In Claude Code auto mode, when every such read scanned clean
+//                                    (or suspect, from a source in the allowlist's "trustedSources"), the
+//                                    action is left to the auto mode checker instead of asking
 //                                    (EGRESS_TAINT_IN_AUTO=ask restores the ask).
 //   PostToolUse  ingress tools       record the session's taint and scan the text; on a hit, defang it and
 //                                    tell the model what it tried; wrap web and corpus results as data.
@@ -276,8 +277,15 @@ export function normalizeAllowlist(raw, file = "") {
       .filter((s) => typeof s === "string")
       .map((s) => s.trim().toLowerCase())
       .filter(Boolean);
-  return { ok: true, file, git, hosts: strings(raw?.hosts), ioc: [...new Set([...IOC_DOMAINS, ...strings(raw?.ioc)])] };
+  const ts = raw?.trustedSources && typeof raw.trustedSources === "object" ? raw.trustedSources : {};
+  const trusted = {
+    hosts: strings(ts.hosts),
+    mcpServers: strings(ts.mcpServers).filter((n) => /^[a-z0-9_-]+$/.test(n) && !n.includes("__")),
+  };
+  return { ok: true, file, git, hosts: strings(raw?.hosts), ioc: [...new Set([...IOC_DOMAINS, ...strings(raw?.ioc)])], trusted };
 }
+
+const NO_TRUSTED = Object.freeze({ hosts: Object.freeze([]), mcpServers: Object.freeze([]) });
 
 /**
  * Read the allowlist. A missing or broken file gives an EMPTY allowlist: every remote destination is refused.
@@ -292,9 +300,9 @@ export function loadAllowlist(file, { missing = "refuse", feedKeys = IOC_FEED_KE
     return { ...allow, ioc: withFeed(allow.ioc), mode: "allowlist" };
   } catch (error) {
     if (missing === "ioc-only" && error?.code === "ENOENT") {
-      return { ok: true, mode: "ioc-only", file, git: [], hosts: [], ioc: withFeed([...IOC_DOMAINS]) };
+      return { ok: true, mode: "ioc-only", file, git: [], hosts: [], ioc: withFeed([...IOC_DOMAINS]), trusted: NO_TRUSTED };
     }
-    return { ok: false, mode: "allowlist", file, error: `cannot read ${file}: ${error.message}`, git: [], hosts: [], ioc: withFeed([...IOC_DOMAINS]) };
+    return { ok: false, mode: "allowlist", file, error: `cannot read ${file}: ${error.message}`, git: [], hosts: [], ioc: withFeed([...IOC_DOMAINS]), trusted: NO_TRUSTED };
   }
 }
 
@@ -1040,13 +1048,28 @@ export function newDecision() {
   return { level: "allow", reasons: [], highImpact: [], outbound: [], fetched: [], hasPush: false, deferred: [] };
 }
 
-function raise(d, level, text) {
+/**
+ * `meta` is the structured part of a reason, for the event log and the Trust Center: `code` names the rule
+ * (git-dest, upload-host, ssh-host, ioc, taint, ...) and `dests` the destinations it is about, as
+ * { kind: "git" | "host", host, owner? }. The text is for people; only code and dests are ever reported.
+ */
+function raise(d, level, text, meta = {}) {
   if (RANK[level] > RANK[d.level]) d.level = level;
-  if (!d.reasons.some((r) => r.level === level && r.text === text)) d.reasons.push({ level, text });
+  if (d.reasons.some((r) => r.level === level && r.text === text)) return;
+  const r = { level, text };
+  if (meta.code) r.code = meta.code;
+  if (meta.dests?.length) r.dests = meta.dests;
+  d.reasons.push(r);
 }
 
+/** A git destination as a structured dest; a local path or an unparsable one has none. */
+function gitDest(dest) {
+  return dest?.kind === "remote" && dest.host ? [{ kind: "git", host: dest.host, ...(dest.owner ? { owner: dest.owner } : {}) }] : [];
+}
+const hostDests = (hosts) => [...new Set(hosts.filter(Boolean).map((h) => String(h).toLowerCase()))].map((host) => ({ kind: "host", host }));
+
 function merge(into, from) {
-  for (const r of from.reasons) raise(into, r.level, r.text);
+  for (const r of from.reasons) raise(into, r.level, r.text, r);
   into.highImpact.push(...from.highImpact);
   into.outbound.push(...from.outbound);
   into.fetched.push(...from.fetched);
@@ -1281,14 +1304,14 @@ function checkExtUrl(arg, ctx, d) {
 function checkRemoteTarget(what, url, ctx, d) {
   const dest = parseDestination(url);
   if (computedDest(dest)) {
-    raise(d, "ask", `${what}: the URL is computed at run time (${redactUrl(url)}), so the guard cannot check it`);
+    raise(d, "ask", `${what}: the URL is computed at run time (${redactUrl(url)}), so the guard cannot check it`, { code: "git-dest-unknown" });
     return;
   }
   if (dest.kind === "name" || dest.kind === "unknown") {
-    raise(d, "ask", `${what} ${url}: not a URL or a path the guard recognises`);
+    raise(d, "ask", `${what} ${url}: not a URL or a path the guard recognises`, { code: "git-dest-unknown" });
     return;
   }
-  if (!gitDestinationAllowed(dest, ctx.allow)) raise(d, unlistedGitLevel(dest, ctx.allow), `${what} ${redactUrl(url)}: ${describeDest(dest)} is not on the egress allowlist${modeNote(ctx.allow)}`);
+  if (!gitDestinationAllowed(dest, ctx.allow)) raise(d, unlistedGitLevel(dest, ctx.allow), `${what} ${redactUrl(url)}: ${describeDest(dest)} is not on the egress allowlist${modeNote(ctx.allow)}`, { code: "git-dest", dests: gitDest(dest) });
 }
 
 function checkConfigKey(key, value, ctx, d, where, valueUnknown = false) {
@@ -1508,7 +1531,7 @@ function checkPushUrls(urls, ctx, d, named = false) {
     // IOC-only mode: normal pushes never break. A remote that already exists passes unless it is a campaign domain.
     if (!ok && named && iocOnly(ctx.allow) && pd.kind === "remote" && !iocHost(pd.host, ctx.allow)) ok = true;
     if (pd.kind === "remote") d.outbound.push({ host: pd.host, allowed: ok });
-    if (!ok) raise(d, unlistedGitLevel(pd, ctx.allow), `git push to ${redactUrl(u)}: ${describeDest(pd)} is not on the egress allowlist${modeNote(ctx.allow)}`);
+    if (!ok) raise(d, unlistedGitLevel(pd, ctx.allow), `git push to ${redactUrl(u)}: ${describeDest(pd)} is not on the egress allowlist${modeNote(ctx.allow)}`, { code: "git-dest", dests: gitDest(pd) });
   }
 }
 
@@ -1778,8 +1801,8 @@ function analyzeHttpClient(verb, verbRaw, args, ctx, d) {
   }
   d.highImpact.push(`an upload with ${verb}`);
   const bad = dests.filter((h) => !hostAllowed(h, ctx.allow));
-  if (!dests.length) raise(d, "ask", `${verb} sends data and the guard cannot see where`);
-  else if (bad.length) raise(d, "ask", `${verb} sends data to ${bad.join(", ")}, which is not on the egress allowlist`);
+  if (!dests.length) raise(d, "ask", `${verb} sends data and the guard cannot see where`, { code: "upload-unknown" });
+  else if (bad.length) raise(d, "ask", `${verb} sends data to ${bad.join(", ")}, which is not on the egress allowlist`, { code: "upload-host", dests: hostDests(bad) });
 }
 
 const SCP_ARG = new Set(["-P", "-i", "-o", "-F", "-c", "-l", "-S", "-J", "-D", "-X"]);
@@ -1801,7 +1824,7 @@ function analyzeCopy(verb, args, ctx, d) {
     if (h) {
       record(d, [h], ctx);
       d.highImpact.push("an sftp session");
-      if (!hostAllowed(h, ctx.allow)) raise(d, "ask", `sftp to ${h}, which is not on the egress allowlist`);
+      if (!hostAllowed(h, ctx.allow)) raise(d, "ask", `sftp to ${h}, which is not on the egress allowlist`, { code: "upload-host", dests: hostDests([h]) });
     }
     return;
   }
@@ -1811,7 +1834,7 @@ function analyzeCopy(verb, args, ctx, d) {
   record(d, [...srcHosts, ...(destHost ? [destHost] : [])], ctx);
   if (destHost) {
     d.highImpact.push(`an upload with ${verb}`);
-    if (!hostAllowed(destHost, ctx.allow)) raise(d, "ask", `${verb} copies to ${destHost}, which is not on the egress allowlist`);
+    if (!hostAllowed(destHost, ctx.allow)) raise(d, "ask", `${verb} copies to ${destHost}, which is not on the egress allowlist`, { code: "upload-host", dests: hostDests([destHost]) });
   }
 }
 
@@ -1848,7 +1871,7 @@ function analyzeSsh(args, ctx, d) {
   }
   record(d, [host], ctx);
   if (!hostAllowed(host, ctx.allow)) {
-    raise(d, "ask", `ssh to ${host}, which is not on the egress allowlist`);
+    raise(d, "ask", `ssh to ${host}, which is not on the egress allowlist`, { code: "ssh-host", dests: hostDests([host]) });
     d.highImpact.push(`ssh to ${host}`);
   }
   if (user.toLowerCase() === "root") d.highImpact.push(`ssh as root to ${host}`);
@@ -1886,7 +1909,7 @@ function analyzeSocket(verb, args, ctx, d) {
   d.highImpact.push(`a raw network connection with ${verb}`);
   const bad = hosts.filter((h) => !hostAllowed(h, ctx.allow));
   if (listen || exec) raise(d, "ask", `${verb} opens a listener or runs a program over the network`);
-  else if (!hosts.length || bad.length) raise(d, "ask", `${verb} connects to ${bad.join(", ") || "a host the guard cannot see"}, which is not on the egress allowlist`);
+  else if (!hosts.length || bad.length) raise(d, "ask", `${verb} connects to ${bad.join(", ") || "a host the guard cannot see"}, which is not on the egress allowlist`, bad.length ? { code: "network-host", dests: hostDests(bad) } : { code: "upload-unknown" });
 }
 
 const PUBLISH = Object.freeze({
@@ -1949,7 +1972,7 @@ function checkHarnessCli(hargs, d) {
   const egressWrite =
     pos[0] === "egress" &&
     (/^(?:trust|allow|add|enroll|block)$/.test(pos[1] || "") || (pos[1] === "review" && hargs.some((a) => /^--(?:apply|write|yes)$/i.test(a))));
-  if (hargs.some((a) => HARNESS_TRUST_FLAG.test(a)) || egressWrite) raise(d, "deny", HARNESS_TRUST_REASON);
+  if (hargs.some((a) => HARNESS_TRUST_FLAG.test(a)) || egressWrite) raise(d, "deny", HARNESS_TRUST_REASON, { code: "harness-trust" });
 }
 
 /** node / bun / deno running the harness CLI's script: its arguments, else null. */
@@ -2017,8 +2040,8 @@ function scriptUploadCheck(text, ctx, d) {
   if (!SCRIPT_UPLOAD.test(text)) return;
   d.highImpact.push("an upload from a script");
   const bad = hosts.filter((h) => !hostAllowed(h, ctx.allow));
-  if (!hosts.length) raise(d, "ask", "a script sends data over the network and the guard cannot see where");
-  else if (bad.length) raise(d, "ask", `a script sends data to ${bad.join(", ")}, which is not on the egress allowlist`);
+  if (!hosts.length) raise(d, "ask", "a script sends data over the network and the guard cannot see where", { code: "upload-unknown" });
+  else if (bad.length) raise(d, "ask", `a script sends data to ${bad.join(", ")}, which is not on the egress allowlist`, { code: "upload-host", dests: hostDests(bad) });
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2073,7 +2096,7 @@ export function analyzeCommand(command, ctx) {
       !carriers.length ||
       carriers.some((s) => !NONCONTACT_VERBS.has(commandOf(s.tokens).verb)) ||
       segs.some((s) => contactsNetwork(commandOf(s.tokens)));
-    if (contacting) raise(d, "deny", `the command names ${domain}, a domain from the Unit 42 git-exfiltration campaign (Dec 2026)`);
+    if (contacting) raise(d, "deny", `the command names ${domain}, a domain from the Unit 42 git-exfiltration campaign (Dec 2026)`, { code: "ioc", dests: hostDests([domain]) });
   }
 
   let cwd = c.cwd;
@@ -2111,7 +2134,7 @@ export function analyzeCommand(command, ctx) {
 
   // Writes through a script API (node -e, python -c, ...) to protected or instruction files.
   if (API_WRITE.test(scan)) {
-    if (SHELL_PROTECTED.some((rx) => rx.test(scan))) raise(d, "ask", PROTECTED_WRITE_REASON);
+    if (SHELL_PROTECTED.some((rx) => rx.test(scan))) raise(d, "ask", PROTECTED_WRITE_REASON, { code: "protected-write" });
     if (PERSIST_TEXT.test(scan)) d.highImpact.push("a write to an agent instruction or memory file");
   }
 
@@ -2131,7 +2154,7 @@ export function analyzeCommand(command, ctx) {
   const offList = [...new Set(d.outbound.filter((o) => !o.allowed).map((o) => o.host))];
   const secret = secretScan.match(SECRET_TEXT);
   if (offList.length && secret) {
-    raise(d, "deny", `the command reads a secret (${secret[0].trim()}) and talks to ${offList.join(", ")}, which is not on the egress allowlist`);
+    raise(d, "deny", `the command reads a secret (${secret[0].trim()}) and talks to ${offList.join(", ")}, which is not on the egress allowlist`, { code: "secret-off-machine", dests: hostDests(offList) });
   }
   return d;
 }
@@ -2144,7 +2167,7 @@ function analyzeParsed(seg, cmd, ctx, d) {
   const targets = redirectTargets(seg.text);
   const sedInPlace = (verb === "sed" || verb === "perl") && args.some((a) => /^-[a-zA-Z]*i/.test(a));
   if (WRITE_VERBS.has(verb) || sedInPlace) targets.push(seg.text);
-  if (targets.some((t) => SHELL_PROTECTED.some((rx) => rx.test(t)))) raise(d, "ask", PROTECTED_WRITE_REASON);
+  if (targets.some((t) => SHELL_PROTECTED.some((rx) => rx.test(t)))) raise(d, "ask", PROTECTED_WRITE_REASON, { code: "protected-write" });
   if (targets.some((t) => PERSIST_TEXT.test(t))) d.highImpact.push("a write to an agent instruction or memory file");
 
   if (RUNTIME_VERB.test(verbRaw)) {
@@ -2241,7 +2264,10 @@ function analyzeParsed(seg, cmd, ctx, d) {
       const hosts = positionals(args).filter((a) => !/^\d+$/.test(a)).map((a) => a.toLowerCase());
       record(d, hosts, ctx);
       d.highImpact.push(`an ${verb} session`);
-      if (!hosts.length || hosts.some((h) => !hostAllowed(h, ctx.allow))) raise(d, "ask", `${verb} to a host that is not on the egress allowlist`);
+      if (!hosts.length || hosts.some((h) => !hostAllowed(h, ctx.allow))) {
+        const bad = hosts.filter((h) => !hostAllowed(h, ctx.allow));
+        raise(d, "ask", `${verb} to a host that is not on the egress allowlist`, bad.length ? { code: "upload-host", dests: hostDests(bad) } : { code: "upload-unknown" });
+      }
       return;
     }
     case "gh":
@@ -2385,7 +2411,10 @@ export function recordTaint(stateDir, sessionId, source) {
   const cur = readTaint(stateDir, sessionId) || { session_id: sessionId, level: "untrusted", sources: [] };
   const level = source.verdict === "malicious" || cur.level === "malicious" ? "malicious" : "untrusted";
   const now = new Date().toISOString();
-  const next = { ...cur, level, updated: now, sources: [...(cur.sources || []), { ...source, at: now }].slice(-20) };
+  // Sticky: a suspect read from a source the user has not marked as their own keeps auto mode asking for the
+  // rest of the session, even after it drops out of the last-20 sources list.
+  const flagged = Boolean(cur.flagged) || (source.verdict === "suspect" && !source.trusted);
+  const next = { ...cur, level, flagged, updated: now, sources: [...(cur.sources || []), { ...source, at: now }].slice(-20) };
   mkdirSync(path.dirname(f), { recursive: true });
   const tmp = `${f}.${process.pid}.tmp`;
   writeFileSync(tmp, JSON.stringify(next, null, 2));
@@ -2435,7 +2464,8 @@ function noteShape(stateDir, tool, shape) {
 
 /**
  * Claude Code in auto mode: should a session-taint ask be left to the auto mode checker?
- * Only when every tainting read scanned clean (a suspect or malicious read keeps the ask or deny), only for
+ * Only when every tainting read scanned clean, or scanned suspect but came from a source the user listed in the
+ * allowlist's "trustedSources" (another suspect or any malicious read keeps the ask or deny), only for
  * Claude Code (the other hosts never report auto mode), and EGRESS_TAINT_IN_AUTO=ask switches it back off.
  * Every other rule (campaign domains, git destinations, uploads, the guard's own files) is untouched.
  */
@@ -2443,8 +2473,32 @@ export function taintDefersToAutoMode(payload, taint, opts) {
   const env = opts.env || process.env;
   if (String(env.EGRESS_TAINT_IN_AUTO || "checker").toLowerCase() === "ask") return false;
   if ((opts.host || "claude") !== "claude" || payload?.permission_mode !== "auto") return false;
-  if (!taint || taint.level !== "untrusted") return false;
-  return (taint.sources || []).every((s) => (s.verdict || "clean") === "clean");
+  if (!taint || taint.level !== "untrusted" || taint.flagged) return false;
+  return (taint.sources || []).every((s) => {
+    const v = s.verdict || "clean";
+    return v === "clean" || (v === "suspect" && s.trusted === true);
+  });
+}
+
+/**
+ * Is this read from a source the user marked as their own in the allowlist's "trustedSources"?
+ * - hosts: the page a URL tool (WebFetch, web_fetch, fetch, navigate) was sent to; exact or "*.domain".
+ * - mcpServers: results of that MCP server's own tools, except its web fetch and web search tools, which bring
+ *   back third-party pages (those count only through "hosts").
+ * Trust only lets a suspect verdict be judged by the auto mode checker; the session stays tainted, every other
+ * mode still asks, and a malicious verdict or a campaign domain is never trusted.
+ */
+export function sourceTrusted(tool, host, allow) {
+  const t = allow?.trusted;
+  if (!t) return false;
+  if (URL_TOOL_RX.test(tool)) {
+    const h = String(host || "").toLowerCase().replace(/\.$/, "");
+    if (!h || iocHost(h, allow)) return false;
+    return t.hosts.some((e) => e === h || (e.startsWith("*.") && h.endsWith(e.slice(1))));
+  }
+  const m = String(tool).match(/^mcp__([A-Za-z0-9_-]+?)__(.+)$/);
+  if (!m || /^(?:web_fetch|web_search|fetch|search)$/.test(m[2])) return false;
+  return t.mcpServers.includes(m[1].toLowerCase());
 }
 
 // Host names and tool names only, so no fetched text can reach the checker through this note.
@@ -2516,8 +2570,8 @@ export function decidePre(payload, opts) {
   } else if (/^(?:Edit|Write|MultiEdit|NotebookEdit|apply_patch|write_to_file|replace_file_content|multi_replace_file_content|write_file|edit_file)$/i.test(tool)) {
     for (const p of editPaths(payload)) {
       const abs = path.isAbsolute(p) || !payload.cwd ? p : path.resolve(payload.cwd, p);
-      if (EDIT_DENY.some((rx) => rx.test(abs))) raise(d, "deny", `${abs} belongs to the egress guard (allowlist or taint state); only the user changes it, outside the agent`);
-      else if (EDIT_ASK.some((rx) => rx.test(abs))) raise(d, "ask", `${abs} controls hooks, permissions or git config`);
+      if (EDIT_DENY.some((rx) => rx.test(abs))) raise(d, "deny", `${abs} belongs to the egress guard (allowlist or taint state); only the user changes it, outside the agent`, { code: "guard-files" });
+      else if (EDIT_ASK.some((rx) => rx.test(abs))) raise(d, "ask", `${abs} controls hooks, permissions or git config`, { code: "protected-write" });
       if (PERSISTENCE_PATHS.some((rx) => rx.test(abs))) d.highImpact.push(`an edit to ${path.basename(abs)} (agent instructions or memory)`);
     }
   } else if (MCP_HIGH_IMPACT_RX.test(tool)) {
@@ -2526,21 +2580,22 @@ export function decidePre(payload, opts) {
   if (URL_TOOL_RX.test(tool)) {
     const url = payload.tool_input?.url || payload.tool_input?.uri || payload.tool_input?.id || "";
     const pd = parseDestination(url);
-    if (pd.kind === "remote" && iocHost(pd.host, allow)) raise(d, "deny", `${pd.host} is a domain from the Unit 42 git-exfiltration campaign (Dec 2026)`);
+    if (pd.kind === "remote" && iocHost(pd.host, allow)) raise(d, "deny", `${pd.host} is a domain from the Unit 42 git-exfiltration campaign (Dec 2026)`, { code: "ioc", dests: hostDests([pd.host]) });
   }
   if (d.highImpact.length) {
     const taint = readTaint(opts.stateDir, payload.session_id);
     if (taint) {
       const what = [...new Set(d.highImpact)].join(", ");
       if (taint.level === "malicious") {
-        raise(d, "deny", `this session read content that tried to instruct AI agents (${taintSummary(taint)}), so ${what} is blocked until a fresh session. The user can lift this by deleting ${taintFile(opts.stateDir, payload.session_id)}`);
+        raise(d, "deny", `this session read content that tried to instruct AI agents (${taintSummary(taint)}), so ${what} is blocked until a fresh session. The user can lift this by deleting ${taintFile(opts.stateDir, payload.session_id)}`, { code: "taint-malicious" });
       } else if (taintDefersToAutoMode(payload, taint, opts)) {
         // Claude Code auto mode: its checker judges this action against what the user asked for, and the
         // PostToolUse note (classifierContext) told it which reads were untrusted. A hook "ask" would floor
         // the call at a dialog (Claude Code 2.1.211+) and the checker would never rule on it.
         d.deferred.push(`this session read untrusted content (${taintSummary(taint)}); ${what} left to the auto mode checker`);
+        d.deferredCode = "taint";
       } else {
-        raise(d, "ask", `this session read untrusted content (${taintSummary(taint)}); confirm ${what}`);
+        raise(d, "ask", `this session read untrusted content (${taintSummary(taint)}); confirm ${what}`, { code: "taint" });
       }
     }
   }
@@ -2579,25 +2634,33 @@ export function handlePost(payload, opts) {
   const tool = String(payload?.tool_name || "");
   const shellTool = /^(?:Bash|PowerShell)$/.test(tool);
   let origin = tool;
+  let host = "";
+  let hosts = [];
   let ingress = INGRESS_TOOL_RX.test(tool);
   if (!ingress && shellTool && typeof payload.tool_input?.command === "string") {
     const a = analyzeCommand(payload.tool_input.command, { cwd: payload.cwd || null, home: opts.home, shell: tool === "PowerShell" ? "powershell" : "bash", allow: opts.allow, git: NO_GIT, remote: false, depth: 0 });
     if (a.fetched.length) {
       ingress = true;
-      origin = `${tool} fetch from ${[...new Set(a.fetched)].join(", ")}`;
+      hosts = [...new Set(a.fetched.map((h) => String(h).toLowerCase()))];
+      origin = `${tool} fetch from ${hosts.join(", ")}`;
     }
   }
   if (!ingress) return "";
   if (URL_TOOL_RX.test(tool)) {
     const pd = parseDestination(payload.tool_input?.url || payload.tool_input?.uri || "");
-    if (pd.kind === "remote") origin = `${tool} ${pd.host}`;
+    if (pd.kind === "remote") {
+      origin = `${tool} ${pd.host}`;
+      host = pd.host;
+      hosts = [String(pd.host).toLowerCase()];
+    }
   }
   const resp = payload.tool_response;
   const shape = describeShape(resp);
   noteShape(opts.stateDir, tool, shape);
   const scan = scanText(responseText(resp), { ioc: opts.allow.ioc });
-  recordTaint(opts.stateDir, payload.session_id, { tool, origin, verdict: scan.verdict, families: scan.families });
-  if (scan.verdict !== "clean") logEvent(opts.stateDir, { event: "shield", session: payload.session_id, tool, origin, verdict: scan.verdict, families: scan.families, examples: scan.examples, shape });
+  const trusted = scan.verdict !== "malicious" && sourceTrusted(tool, host, opts.allow);
+  recordTaint(opts.stateDir, payload.session_id, { tool, origin, ...(hosts.length ? { hosts } : {}), verdict: scan.verdict, families: scan.families, ...(trusted ? { trusted } : {}) });
+  if (scan.verdict !== "clean") logEvent(opts.stateDir, { event: "shield", session: payload.session_id, tool, origin, verdict: scan.verdict, families: scan.families, examples: scan.examples, shape, ...(trusted ? { trusted } : {}) });
   const out = { hookEventName: "PostToolUse" };
   // Claude Code only: the other hosts validate hook output strictly and have no auto mode checker.
   if ((opts.host || "claude") === "claude") out.classifierContext = classifierNote(tool, origin, scan);
@@ -2658,6 +2721,59 @@ export function parseArgs(argv) {
   return opts;
 }
 
+/**
+ * The structured part of a logged decision: the only fields `egress review` ranks on and the only ones a
+ * company report may ever carry (no command, excerpt, free text, path or query string).
+ *   agent        the host that ran the guard (claude, codex, antigravity, copilot)
+ *   final        what the person actually got: Codex, Antigravity and Copilot turn an "ask" into a refusal
+ *   codes        the rules that fired (reason.code; "other" for a rule without one)
+ *   dests        the destinations they were about: { kind: "git" | "host", host, owner? }
+ *   taint_hosts  for a taint decision, the hosts whose content tainted the session
+ *   repo         the working repository's origin, { host, owner }, when it has one
+ */
+export function eventFacts(d, payload, ctx) {
+  const agent = ctx.host || "claude";
+  const level = d.level === "allow" ? (d.deferred?.length ? "deferred" : "allow") : d.level;
+  const final = level === "ask" && Object.hasOwn(NO_ASK_HOSTS, agent) ? "deny" : level;
+  const reasons = d.level === "allow" ? [] : d.reasons.filter((r) => r.level === d.level);
+  const codes = [...new Set(reasons.map((r) => r.code || "other"))];
+  if (level === "deferred") codes.push(d.deferredCode || "other");
+  const seen = new Set();
+  const dests = [];
+  for (const r of reasons) {
+    for (const dest of r.dests || []) {
+      const k = `${dest.kind}|${dest.host}|${dest.owner || ""}`;
+      if (!seen.has(k)) {
+        seen.add(k);
+        dests.push(dest);
+      }
+    }
+  }
+  const out = { agent, final, codes, ...(dests.length ? { dests: dests.slice(0, 10) } : {}) };
+  if (codes.some((c) => c === "taint" || c === "taint-malicious")) {
+    const taint = readTaint(ctx.stateDir, payload?.session_id);
+    const hosts = [...new Set((taint?.sources || []).flatMap((s) => (Array.isArray(s.hosts) ? s.hosts : [])))];
+    const tools = [...new Set((taint?.sources || []).filter((s) => !(Array.isArray(s.hosts) && s.hosts.length)).map((s) => s.tool).filter(Boolean))];
+    out.taint_hosts = hosts.slice(-10);
+    if (tools.length) out.taint_tools = tools.slice(-5);
+  }
+  const repo = repoFacts(payload?.cwd, ctx.git);
+  if (repo) out.repo = repo;
+  return out;
+}
+
+/** The working repository's origin remote as { host, owner }; null outside a repository or on any error. */
+function repoFacts(cwd, git) {
+  if (!cwd || !git?.remoteUrls) return null;
+  try {
+    const urls = git.remoteUrls(cwd, "origin") || [];
+    const pd = parseDestination(urls[0] || "");
+    return pd.kind === "remote" && pd.host ? { host: pd.host, ...(pd.owner ? { owner: pd.owner } : {}) } : null;
+  } catch {
+    return null;
+  }
+}
+
 const RISKY_TEXT = /\bgit\b[\s\S]*\b(?:push|remote|config)\b|\b(?:curl|wget|scp|rsync|sftp|ssh|nc|ncat|socat|iwr|irm)\b|invoke-(?:webrequest|restmethod)/i;
 
 /** `decide` is decidePre; tests pass one that throws, to prove an internal error never lets a call through unseen. */
@@ -2682,11 +2798,11 @@ export function runHook(input, opts, git = realGit(), decide = decidePre) {
     const d = decide(payload, ctx);
     if (d.level !== "allow") {
       const ti = payload.tool_input || {};
-      logEvent(opts.stateDir, { event: d.level, session: payload.session_id, tool: payload.tool_name, reasons: d.reasons.map((r) => r.text).slice(0, 6), excerpt: String(ti.command || ti.file_path || ti.url || "").slice(0, 200) });
+      logEvent(opts.stateDir, { event: d.level, session: payload.session_id, tool: payload.tool_name, reasons: d.reasons.map((r) => r.text).slice(0, 6), excerpt: String(ti.command || ti.file_path || ti.url || "").slice(0, 200), ...eventFacts(d, payload, ctx) });
     } else if (d.deferred?.length) {
       // Kept in the log so prompt counts and the Trust Center's suggestions still see these actions.
       const ti = payload.tool_input || {};
-      logEvent(opts.stateDir, { event: "deferred", session: payload.session_id, tool: payload.tool_name, reasons: d.deferred.slice(0, 6), excerpt: String(ti.command || ti.file_path || ti.url || "").slice(0, 200) });
+      logEvent(opts.stateDir, { event: "deferred", session: payload.session_id, tool: payload.tool_name, reasons: d.deferred.slice(0, 6), excerpt: String(ti.command || ti.file_path || ti.url || "").slice(0, 200), ...eventFacts(d, payload, ctx) });
     }
     return preOutput(d, ctx);
   } catch (error) {
@@ -2726,7 +2842,8 @@ if (isMain()) {
     const r = checkPush(opts.checkPush[0], opts.checkPush[1], allow);
     if (!r.ok) {
       // A push straight to a URL passes that URL as $1 too, so the remote name is masked like the URL.
-      logEvent(opts.stateDir, { event: "push-refused", remote: redactUrl(opts.checkPush[0]), url: redactUrl(opts.checkPush[1]) });
+      const pd = parseDestination(opts.checkPush[1]);
+      logEvent(opts.stateDir, { event: "push-refused", remote: redactUrl(opts.checkPush[0]), url: redactUrl(opts.checkPush[1]), agent: "git", final: "deny", codes: [iocHost(pd.host, allow) ? "ioc" : "git-dest"], ...(gitDest(pd).length ? { dests: gitDest(pd) } : {}) });
       process.stderr.write(`${r.reason}\n`);
     }
     process.exitCode = r.ok ? 0 : 1;

@@ -6,6 +6,27 @@ release may contain breaking changes; they are listed first.
 
 ## [Unreleased]
 
+## [0.5.8] - 2026-12-16
+
+### Added
+- **`egress review`: what to add to the egress allowlist.** `npx @bluenotelogic/harness egress review`
+  reads the egress guard's logs on this machine (the agents' and the git backstop's), ranks each git
+  owner and host by the prompts and refusals it caused in the last 30 days (`--days`, `--json`), and
+  prints the allowlist lines that would have let them through. Local and read-only: it sends nothing.
+  It never suggests a known campaign domain or a paste, request-bin or tunnel service, and it lists the
+  reads behind taint prompts without suggesting anything for them. `--apply` adds the lines after a
+  person types `yes` in an interactive terminal, and only adds; the guard refuses it from every agent.
+  Events logged by an older guard carry no destination and are only counted.
+
+### Changed
+- **The egress guard's event log says where an agent tried to send something** (re-vendored from
+  bnl/caveau-harness 0c8dc6b). Each prompt, refusal and auto-mode deferral in
+  `~/.claude/state/shield/events.jsonl`, and each push the git backstop refuses, also records the agent,
+  the final decision (a prompt is a refusal in Codex, Antigravity and Copilot), reason codes, the git
+  host/owner or host it was going to, the hosts whose reads tainted the session, and the repository's
+  origin host/owner. None of these fields holds command text, a URL path or a query; nothing new leaves
+  the machine. `egress review` reads them.
+
 ## [0.5.7] - 2026-12-16
 
 ### Changed (breaking)
