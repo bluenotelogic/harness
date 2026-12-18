@@ -28,6 +28,7 @@ import {
   codexHookPaths,
   codexHooksRegistered,
   codexHooksStatus,
+  codexNotActiveVerdict,
   isCodexEgressSkipped,
   isOurCodexGroup,
   isOurEgressGroup,
@@ -134,11 +135,15 @@ test("codexHooksStatus: healthy and approved; no approval only warns; a broken r
   const none = codexHooksStatus(home, key, Date.now(), OK);
   assert.deepEqual(none.failures, []);
   assert.equal(none.warnings.filter((w) => /no approval on record/.test(w)).length, 3, none.warnings.join("\n"));
+  assert.deepEqual(none.pending, ["SessionStart", "UserPromptSubmit", "egress guard"], "every unapproved hook is pending");
   approve(paths, [["session_start", 1], ["user_prompt_submit", 0], ["pre_tool_use", 0]]);
-  assert.deepEqual(codexHooksStatus(home, key, Date.now(), OK), { failures: [], warnings: [] });
+  assert.deepEqual(codexHooksStatus(home, key, Date.now(), OK), { failures: [], warnings: [], pending: [] });
   approve(paths, [["session_start", 0], ["user_prompt_submit", 0], ["pre_tool_use", 0]]);
-  assert.ok(codexHooksStatus(home, key, Date.now(), OK).warnings.some((w) => /SessionStart hook/.test(w)),
-    "an approval at another group's position is not ours");
+  const moved = codexHooksStatus(home, key, Date.now(), OK);
+  assert.ok(moved.warnings.some((w) => /SessionStart hook/.test(w)), "an approval at another group's position is not ours");
+  assert.deepEqual(moved.pending, ["SessionStart"], "only the hook whose position has no approval is pending");
+  approve(paths, [["session_start", 1], ["user_prompt_submit", 0]]);
+  assert.deepEqual(codexHooksStatus(home, key, Date.now(), OK).pending, ["egress guard"], "the guard needs its own approval");
 
   const catalog = catalogOf(paths);
   const variants = [
@@ -159,6 +164,21 @@ test("codexHooksStatus: healthy and approved; no approval only warns; a broken r
   assert.ok(codexHooksStatus(home, key, Date.now(), () => null).failures.some((f) => /no `node` is on this PATH/.test(f)));
   assert.ok(codexHooksStatus(home, key, Date.now(), () => '{"continue":true}').failures.some((f) => /cannot load their modules/.test(f)));
   assert.ok(codexHooksStatus(home, join(home, "other"), Date.now(), OK).failures.some((f) => /credential store/.test(f)));
+});
+
+test("codexNotActiveVerdict: nothing pending is no verdict; otherwise it names the hooks, what is off and the step", () => {
+  assert.equal(codexNotActiveVerdict([]), null);
+  const all = codexNotActiveVerdict(["SessionStart", "UserPromptSubmit", "egress guard"]);
+  assert.match(all, /^Installed, but not active yet: /);
+  assert.match(all, /no approval on record for the SessionStart hook, the UserPromptSubmit hook and the egress guard \(3 hooks\)/);
+  assert.match(all, /Codex gets no ProofMEM memory from them, and the egress guard checks no command Codex runs\./);
+  assert.match(all, /Start `codex` in a terminal, approve them in its hook review, then run `doctor` again\.$/);
+  const guard = codexNotActiveVerdict(["egress guard"]);
+  assert.match(guard, /for the egress guard \(1 hook\)\. Until then the egress guard checks no command Codex runs\./);
+  assert.doesNotMatch(guard, /memory/);
+  const memory = codexNotActiveVerdict(["UserPromptSubmit"]);
+  assert.match(memory, /for the UserPromptSubmit hook \(1 hook\)\. Until then Codex gets no ProofMEM memory from them\./);
+  assert.doesNotMatch(memory, /egress guard/);
 });
 
 // ---------------------------------------------------------------------------------------------
@@ -220,16 +240,18 @@ test("an egress guard someone already installed is left alone, and nothing of ou
   assert.match(plan.at(-1).notice, /already runs an egress guard \(PreToolUse group 0\)/);
   assert.equal(isCodexEgressSkipped(planCodexHooks({ home: tmp("bnl-codexhooks-"), hookTokenFile: "k", memoryApiUrl: API, egressMissingAllowlist: null })), false);
   approve(paths, [["session_start", 0], ["user_prompt_submit", 0]]);
-  assert.deepEqual(codexHooksStatus(home, join(home, "hook-token"), Date.now(), OK), { failures: [], warnings: [] },
-    "the doctor expects no guard of ours beside someone else's");
+  assert.deepEqual(codexHooksStatus(home, join(home, "hook-token"), Date.now(), OK), { failures: [], warnings: [], pending: [] },
+    "the doctor expects no guard of ours beside someone else's, and never counts theirs as waiting for approval");
 });
 
 test("codexHooksStatus checks the egress guard: present, ours, its file, and approved", () => {
   const { home, key, paths } = installed({ hooks: {} });
   approve(paths, [["session_start", 0], ["user_prompt_submit", 0], ["pre_tool_use", 0]]);
-  assert.deepEqual(codexHooksStatus(home, key, Date.now(), OK), { failures: [], warnings: [] });
+  assert.deepEqual(codexHooksStatus(home, key, Date.now(), OK), { failures: [], warnings: [], pending: [] });
   approve(paths, [["session_start", 0], ["user_prompt_submit", 0]]);
-  assert.ok(codexHooksStatus(home, key, Date.now(), OK).warnings.some((w) => /egress guard, and until it has one Codex checks no command/.test(w)));
+  const unapprovedGuard = codexHooksStatus(home, key, Date.now(), OK);
+  assert.ok(unapprovedGuard.warnings.some((w) => /egress guard, and until it has one Codex checks no command/.test(w)));
+  assert.deepEqual(unapprovedGuard.pending, ["egress guard"]);
   approve(paths, [["session_start", 0], ["user_prompt_submit", 0], ["pre_tool_use", 0]]);
 
   const catalog = catalogOf(paths);

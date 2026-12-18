@@ -14,7 +14,7 @@ import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
-import { enrolCompany, parseCompanyCode, statusLines, syncCompany } from "../dist/company.js";
+import { enrolCompany, leaveCompany, parseCompanyCode, statusLines, syncCompany } from "../dist/company.js";
 import { loadGuard } from "../dist/egress.js";
 
 const realGuard = await loadGuard();
@@ -112,6 +112,9 @@ test("the person sees the company, both sides of the list, the blocks and what i
   assert.match(out, /treat what they read from these as trusted:\n {4}openrouter\.ai\n {4}\*\.tmforum\.org/);
   assert.match(out, /blocks: evil-example\.com/);
   assert.match(out, /Never commands, file contents, paths or who was at the machine/);
+  assert.match(out, /the time, which agent, what the guard decided and the host\s+names involved/);
+  assert.match(out, /caveauAI keeps daily totals/);
+  assert.doesNotMatch(out, /report daily counts/, "the machine sends a record per event, not daily counts");
   assert.deepEqual(s.calls.map((c) => c.body), [{ code: "ABCD-EFGH-JKLM", preview: true }], "only the preview was asked for");
   assert.equal(t.asked.length, 1);
   assert.equal(existsSync(realGuard.trustPaths(h.allowlist).device), false);
@@ -148,12 +151,13 @@ test("yes: the machine is enrolled, the guard reads the enrolment and applies th
   const status = statusLines(h.allowlist, guard).join("\n");
   assert.match(status, /enrolled in Blue Note Logic Inc as dev_0123456789abcdef/);
   assert.match(status, /In force: 3 entries, 1 blocked/);
-  assert.match(status, /Reporting: daily counts of asks and refusals, no text/);
+  assert.match(status, /Reporting: a record per ask or refusal \(time, agent, decision, host names\), never commands or text/);
   assert.doesNotMatch(status, /cgd_/, "status never prints the token");
   assert.doesNotMatch(out, /cgd_/, "enrolment never prints the token");
 
   const again = await run({ code: "WXYZ-WXYZ-WXYZ", allowlistPath: h.allowlist, guard, term: term("yes"), fetchImpl: s.fetchImpl });
   assert.match(again.r, /already enrolled in Blue Note Logic Inc/);
+  assert.match(again.r, /egress leave/);
   assert.equal(s.calls.length, 2, "a second enrolment asks the server nothing");
 });
 
@@ -223,6 +227,50 @@ test("sync fetches the list with the device token and reports a revoked machine"
   assert.match(l2.join("\n"), /revoked/);
 });
 
+test("sync: the server's revocation removes the list at once, and status says why", async () => {
+  for (const [status, code, why] of [[401, "device_unknown", /Not applied: an admin took this machine off the company list/], [403, "feature_disabled", /Not applied: your company no longer has the Trust Center/]]) {
+    const h = home();
+    const guard = pinnedGuard();
+    await run({ code: "ABCD-EFGH-JKLM", allowlistPath: h.allowlist, guard, term: term("yes"), fetchImpl: server().fetchImpl });
+    const p = realGuard.trustPaths(h.allowlist);
+    assert.ok(realGuard.loadTrustBundle(h.allowlist, { keys: KEYS }), `${code}: the list is in force before`);
+    const answer = { ...guard, refreshTrustBundle: (o) => realGuard.refreshTrustBundle({ keys: KEYS, ...o,
+      fetchImpl: async () => new Response(JSON.stringify({ ok: false, error: code, message: "x" }), { status }) }) };
+    const lines = [];
+    assert.equal(await syncCompany(h.allowlist, h.state, answer, (l) => lines.push(l)), 1, code);
+    const text = lines.join("\n");
+    assert.match(text, why, code);
+    assert.match(text, /egress leave/, code);
+    assert.equal(existsSync(p.bundle), false, `${code}: the saved list is gone`);
+    assert.equal(realGuard.loadTrustBundle(h.allowlist, { keys: KEYS }), null, `${code}: nothing is in force`);
+    assert.match(statusLines(h.allowlist, guard).join("\n"), why, `${code}: status says so too`);
+  }
+});
+
+test("egress leave removes the enrolment and the list; the guard asks as before", async () => {
+  const h = home();
+  const guard = pinnedGuard();
+  await run({ code: "ABCD-EFGH-JKLM", allowlistPath: h.allowlist, guard, term: term("yes"), fetchImpl: server().fetchImpl });
+  const p = realGuard.trustPaths(h.allowlist);
+  const { writeFileSync } = await import("node:fs");
+  writeFileSync(p.checked, "{}\n");
+  writeFileSync(p.cursor, "{}\n");
+  const lines = [];
+  assert.equal(leaveCompany(h.allowlist, guard, (l) => lines.push(l)), 0);
+  for (const f of [p.device, p.bundle, p.checked, p.cursor]) assert.equal(existsSync(f), false, f);
+  assert.match(lines.join("\n"), /Left Blue Note Logic Inc \(dev_0123456789abcdef\)'s trust list/);
+  assert.match(lines.join("\n"), /revoke this machine on the Trust Center page/);
+  assert.equal(realGuard.readEnrollment(h.allowlist), null);
+  assert.match(statusLines(h.allowlist, guard).join("\n"), /not enrolled/);
+  const again = [];
+  assert.equal(leaveCompany(h.allowlist, guard, (l) => again.push(l)), 0, "leaving twice is fine");
+  assert.match(again.join("\n"), /nothing to remove/);
+  // After leaving, the machine can be enrolled again with a new code.
+  const re = await run({ code: "WXYZ-WXYZ-WXYZ", allowlistPath: h.allowlist, guard, term: term("yes"), fetchImpl: server().fetchImpl });
+  assert.equal(re.r, null);
+  assert.ok(realGuard.readEnrollment(h.allowlist));
+});
+
 test("the CLI: --company needs init --egress-guard; egress status runs without a network", () => {
   const cli = fileURLToPath(new URL("../dist/index.js", import.meta.url));
   const h = home();
@@ -233,4 +281,7 @@ test("the CLI: --company needs init --egress-guard; egress status runs without a
   const st = spawnSync(process.execPath, [cli, "egress", "status"], { env, encoding: "utf8" });
   assert.equal(st.status, 0, st.stderr);
   assert.match(st.stdout, /this machine is not enrolled/);
+  const lv = spawnSync(process.execPath, [cli, "egress", "leave"], { env, encoding: "utf8" });
+  assert.equal(lv.status, 0, lv.stderr);
+  assert.match(lv.stdout, /not enrolled in a company trust list; nothing to remove/);
 });

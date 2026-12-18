@@ -6,6 +6,58 @@ release may contain breaking changes; they are listed first.
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-18
+
+### Added
+- **`egress leave`: stop following a company trust list on this machine.** It removes the enrolment,
+  the saved list and their bookkeeping files, and the guard asks as before. It only removes trust,
+  so agents may run it. Ask an owner or admin to revoke the machine on the Trust Center page as
+  well. A machine that is already enrolled now tells you to run it before enrolling again.
+
+- **Memory hooks for Claude Code: `init --claude --hooks`.** SessionStart and UserPromptSubmit hooks
+  add the repository's ProofMEM memory and each prompt's notes as `additionalContext`, read-only and
+  within Claude Code's 10,000-character cap. They come as a local plugin (`proofmem-memory` in its own
+  `proofmem-memory-local` marketplace under `~/.proofmem/claude-memory`), which Claude Code installs
+  itself, as it does the egress guard's. They use the shared hook key in `~/.proofmem/hook-token`, also
+  on a key-only server; no key is written into the plugin, the repository or Claude Code's settings.
+  `init` refuses them over hand-installed Caveau memory hooks in Claude Code's `settings.json`, and
+  they stand down when such a hook appears later there or in the project's `.claude` settings.
+  `doctor` checks the files, the key file, the hook's load and the plugin's state in Claude Code.
+- **`init --ioc-feed on|off|<https URL>`: where the egress guard fetches its IOC feed.** The choice
+  goes to `~/.claude/security/ioc-feed.config.json`, which the guard reads (re-vendored from
+  bnl/caveau-harness 3a85a90, PR #55). `off` fetches nothing and keeps the built-in domains, the
+  allowlist's `ioc` list and the last good copy; a mirror's feed must still verify against the key
+  built into the guard. `--ioc-feed` alone needs no sign-in, and the guard refuses it from agents, as
+  it does `--egress-allowlist`.
+
+### Changed
+- **A revoked machine drops its company list at once** (egress guard re-vendored from
+  bnl/caveau-harness).
+  - When the Trust Center says an admin took the machine off, or the company no longer has the Trust
+    Center, the guard removes the saved list at its next check (within about 15 minutes when online),
+    not when the list expires.
+  - `egress status` and `egress sync` say which of the two happened.
+  - Any other failure, such as an outage, keeps the list until it expires.
+- **What a machine reports is now described accurately.** The enrolment preview, `egress status`, the
+  help and this README said "daily counts". In fact the guard sends a record for each ask or refusal
+  (time, agent, decision, host names), and caveauAI keeps daily totals. It never sent commands, text
+  or paths, and it still does not.
+- `--hooks` with `--claude` now installs the Claude Code memory hooks too: a run such as
+  `init --claude --codex --hooks` adds them beside the Codex hooks.
+- **A self-hosted install no longer fetches the IOC feed from proofmem.com unless asked.** An `init`
+  against a server other than proofmem.com that installs an egress guard writes `off` when there is
+  no setting yet. Hosted installs are unchanged, and an existing setting is never changed without
+  `--ioc-feed`. `doctor`'s `IOC feed` line says when fetching is off and what the guard still uses,
+  names a mirror's host, and warns when the setting file is not valid.
+
+### Fixed
+- **`doctor` no longer says "Installation is healthy" while Codex runs none of the hooks.** Codex runs a
+  hook only after a person approves it in its hook review. While the ProofMEM memory hooks or the egress
+  guard have no approval on record, the `Codex hooks` line reads `installed, not active yet: <n> waiting
+  for approval in Codex`, and the doctor ends with "Installed, but not active yet", naming those hooks,
+  what stays off (memory, the guard) and the step: start `codex`, approve them, run `doctor` again. The
+  exit code stays 0: nothing needs a rerun.
+
 ## [0.6.0] - 2026-12-18
 
 ### Added

@@ -341,15 +341,20 @@ function approvalRecorded(configToml: string, key: string): boolean {
  * hook will run (Codex re-asks when a command changes, and this CLI cannot compute its hash), so only
  * a missing one is reported. Every failure starts with "Codex hook"; the key's names the
  * "credential store".
+ *
+ * `pending` names each hook of ours that has no approval on record ("SessionStart", "UserPromptSubmit",
+ * "egress guard"), each also a warning. Codex does not run such a hook at all, so the doctor's verdict
+ * says "not active yet" instead of "healthy" while the list is not empty.
  */
 export function codexHooksStatus(
   home: string,
   keyFile: string,
   now: number = Date.now(),
   probe: (shim: string) => string | null = probeShim
-): { failures: string[]; warnings: string[] } {
+): { failures: string[]; warnings: string[]; pending: string[] } {
   const failures: string[] = [];
   const warnings: string[] = [];
+  const pending: string[] = [];
   const paths = codexHookPaths(home);
   const rerun = "rerun `init --codex --hooks`";
 
@@ -390,6 +395,7 @@ export function codexHooksStatus(
       }
       const approvalEvent = CODEX_HOOK_EVENTS[event]?.approvalEvent ?? event;
       if (!approvalRecorded(approvals, codexApprovalKey(paths.hooks, approvalEvent, i))) {
+        pending.push(event);
         warnings.push(
           `Codex has no approval on record for the ProofMEM ${event} hook, and it runs only approved hooks: ` +
             "start `codex` in a terminal and approve it in the hook review"
@@ -428,6 +434,7 @@ export function codexHooksStatus(
           failures.push(`Codex egress guard ${join(paths.scripts, CODEX_EGRESS_FILE)} is missing, so Codex cannot run it; ${rerun}`);
         }
         if (!approvalRecorded(approvals, codexApprovalKey(paths.hooks, CODEX_EGRESS_APPROVAL_EVENT, i))) {
+          pending.push("egress guard");
           warnings.push(
             "Codex has no approval on record for the egress guard, and until it has one Codex checks no command: " +
               "start `codex` in a terminal and approve it in the hook review"
@@ -480,7 +487,30 @@ export function codexHooksStatus(
       failures.push(`Codex hooks cannot load their modules from ${paths.scripts}, so they run with no memory; ${rerun}`);
     }
   }
-  return { failures, warnings };
+  return { failures, warnings, pending };
+}
+
+/**
+ * The doctor's closing verdict while Codex has hooks of ours with no approval on record (`pending`
+ * from codexHooksStatus), or null when there are none. The install itself is fine, so this is not a
+ * failure, but it is not "healthy" either: Codex runs none of those hooks until a person approves
+ * them in its own hook review, which this CLI cannot do (nor compute the hash Codex records).
+ */
+export function codexNotActiveVerdict(pending: readonly string[]): string | null {
+  if (!pending.length) return null;
+  const names = pending.map((p) => (p === "egress guard" ? "the egress guard" : `the ${p} hook`));
+  const list = names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}` : names[0];
+  const memory = pending.some((p) => p !== "egress guard");
+  const guard = pending.includes("egress guard");
+  const effect = [
+    ...(memory ? ["Codex gets no ProofMEM memory from them"] : []),
+    ...(guard ? ["the egress guard checks no command Codex runs"] : []),
+  ].join(", and ");
+  return (
+    `Installed, but not active yet: Codex runs a hook only after a person approves it, and it has no approval ` +
+    `on record for ${list} (${pending.length} hook${pending.length === 1 ? "" : "s"}). Until then ${effect}. ` +
+    "Start `codex` in a terminal, approve them in its hook review, then run `doctor` again."
+  );
 }
 
 /**

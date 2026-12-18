@@ -213,7 +213,14 @@ export function claudeGuardCommands(root: string): string[][] {
 
 /** Registers and enables the plugin through Claude Code. null runner: there is no `claude` on PATH. */
 export function applyClaudeGuard(root: string, runner: CommandRunner | null): ClaudeGuardOutcome {
-  const commands = claudeGuardCommands(root);
+  return applyClaudePluginCommands(claudeGuardCommands(root), runner);
+}
+
+/**
+ * Runs `claude` commands in order, stopping at the first that fails; any local plugin of ours
+ * (claudememory.ts too). null runner: there is no `claude` on PATH, so they are only shown.
+ */
+export function applyClaudePluginCommands(commands: string[][], runner: CommandRunner | null): ClaudeGuardOutcome {
   const shown = (args: string[]) => `claude ${args.map((a) => (/\s/.test(a) ? `"${a}"` : a)).join(" ")}`;
   if (runner === null) return { state: "pending", commands: commands.map(shown) };
   for (const args of commands) {
@@ -249,26 +256,34 @@ export function claudeGuardStatus(runner: CommandRunner | null, env: NodeJS.Proc
   const paths = claudeGuardPaths(env);
   const mode = claudeGuardMode(env);
   if (!existsSync(paths.guard) || mode === null) return { state: "files-missing", mode };
-  if (runner === null) return { state: "unknown", detail: "no claude on PATH to ask", mode };
+  return { ...claudePluginState(runner, CLAUDE_GUARD_ID, paths.plugin), mode };
+}
+
+export type ClaudePluginState = { state: "installed" | "not-installed" | "disabled" | "elsewhere" | "unknown"; detail?: string };
+
+/**
+ * What `claude plugin list --json` says about one of our local plugins: enabled and read from
+ * `folder`, or what is wrong. null runner: no `claude` on PATH to ask.
+ */
+export function claudePluginState(runner: CommandRunner | null, id: string, folder: string): ClaudePluginState {
+  if (runner === null) return { state: "unknown", detail: "no claude on PATH to ask" };
   const r = runner(["plugin", "list", "--json"]);
   let list: unknown;
   try {
     list = JSON.parse(r.stdout);
   } catch {
-    return { state: "unknown", detail: "claude plugin list --json gave no JSON", mode };
+    return { state: "unknown", detail: "claude plugin list --json gave no JSON" };
   }
   const entry = Array.isArray(list)
-    ? (list as Array<Record<string, unknown>>).find((p) => p && p["id"] === CLAUDE_GUARD_ID)
+    ? (list as Array<Record<string, unknown>>).find((p) => p && p["id"] === id)
     : undefined;
-  if (!entry) return { state: "not-installed", mode };
-  if (entry["enabled"] !== true) return { state: "disabled", mode };
-  const folder = typeof entry["readFromFolder"] === "string" ? entry["readFromFolder"] : "";
+  if (!entry) return { state: "not-installed" };
+  if (entry["enabled"] !== true) return { state: "disabled" };
+  const from = typeof entry["readFromFolder"] === "string" ? entry["readFromFolder"] : "";
   const norm = (p: string) => {
     const s = p.replace(/\\/g, "/").replace(/\/+$/, "");
     return process.platform === "win32" ? s.toLowerCase() : s;
   };
-  if (norm(folder) !== norm(paths.plugin)) {
-    return { state: "elsewhere", detail: folder || "a cached copy", mode };
-  }
-  return { state: "installed", mode };
+  if (norm(from) !== norm(folder)) return { state: "elsewhere", detail: from || "a cached copy" };
+  return { state: "installed" };
 }

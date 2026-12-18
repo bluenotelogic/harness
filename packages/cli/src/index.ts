@@ -126,6 +126,7 @@ import {
   codexHooksRegistered,
   codexEgressMode,
   codexHooksStatus,
+  codexNotActiveVerdict,
   codexSkillsRoot,
   isCodexEgressSkipped,
   planCodexHooks,
@@ -166,10 +167,20 @@ import {
   type EgressPlan,
 } from "./egress.js";
 import { iocFeedReport } from "./iocfeed.js";
+import {
+  applyClaudeMemory,
+  assertClaudeMemoryTarget,
+  claudeMemoryInstalled,
+  claudeMemoryPaths,
+  claudeMemoryStatus,
+  CLAUDE_MEMORY_ID,
+  planClaudeMemory,
+} from "./claudememory.js";
+import { parseIocFeedOption, planIocFeedSetting, type IocFeedChoice } from "./iocsetting.js";
 import { firstLinkInRepo, repoLinkRefusal, samePath } from "./repopaths.js";
 import { confirmAllowlistAddition } from "./terminal.js";
 import { runReview } from "./review.js";
-import { enrolCompany, statusLines, syncCompany, type TrustGuardApi } from "./company.js";
+import { enrolCompany, leaveCompany, statusLines, syncCompany, type TrustGuardApi } from "./company.js";
 import {
   DEFAULT_PROOFGIT_URL,
   foldChanges,
@@ -287,6 +298,8 @@ interface Options {
   company: string | null;
   /** init: the global git pre-push backstop through core.hooksPath (backstop.ts). */
   gitBackstop: boolean;
+  /** init: where the egress guard fetches its IOC feed (iocsetting.ts); null when --ioc-feed was not given. */
+  iocFeed: IocFeedChoice | null;
   /** egress review: how many days of guard logs to read (1-365). */
   days: number | null;
   /** egress review: add the suggested lines, after a person types "yes" in a terminal. */
@@ -411,6 +424,7 @@ function parseArgs(argv: string[]): { command: string; opts: Options } {
     egressGuard: false,
     company: null,
     gitBackstop: false,
+    iocFeed: null,
     days: null,
     apply: false,
     json: false,
@@ -469,6 +483,7 @@ function parseArgs(argv: string[]): { command: string; opts: Options } {
       case "--egress-guard": opts.egressGuard = true; break;
       case "--company": opts.company = next(); break;
       case "--git-backstop": opts.gitBackstop = true; break;
+      case "--ioc-feed": opts.iocFeed = parseIocFeedArg(next()); break;
       case "--days": opts.days = parseDays(next()); break;
       case "--apply": opts.apply = true; break;
       case "--json": opts.json = true; break;
@@ -491,7 +506,7 @@ bnl-harness — configure this machine for ProofMEM
   npx @bluenotelogic/harness doctor --repo [--dir <path>]
   npx @bluenotelogic/harness skills render --variant <proofmem|operator|neutral> --out <dir>
   npx @bluenotelogic/harness egress review [--days <n>] [--json] [--apply]
-  npx @bluenotelogic/harness egress status | egress sync
+  npx @bluenotelogic/harness egress status | egress sync | egress leave
 
   init and proofgit configure Claude Code (this repo's .mcp.json) when you name no agent. --codex,
   --copilot and (for init) --antigravity alone write only user-level files and need no repository;
@@ -562,6 +577,13 @@ Options
                         core.hooksPath (pass-through hooks keep each repository's own hooks
                         running). With no allowlist only known exfiltration domains are refused.
                         Refused when the global core.hooksPath is already something else
+  --ioc-feed <on|off|URL>
+                        init: where the egress guard fetches its signed IOC feed (new campaign
+                        domains): on (proofmem.com, about once a day), off, or the https URL of a
+                        mirror, whose feed must still be signed by Blue Note Logic. Written to
+                        ioc-feed.config.json beside the egress allowlist. Without it, an install
+                        against a server other than proofmem.com that adds a guard sets it off
+                        (only when there is no setting yet). An agent may not run init with it
   --harness-home <dir>  Also materialize hosted routing into <dir>/state/routing/
   egress review         What the egress guard asked about or refused on this machine, ranked, with
                         the allowlist lines that would let it through. Reads only this machine's
@@ -571,10 +593,13 @@ Options
   --company <code>      init --egress-guard: enrol this machine in your company's trust list (caveauAI
                         Trust Center), with a one-time code an owner or admin makes on the Trust Center
                         page. Shows the company, what its list trusts and blocks, and what the machine
-                        reports (daily counts, no text), then asks you to type "yes" in your own
-                        terminal; the code is spent only then. --dry-run shows the same without enrolling
+                        reports (a record per ask or refusal: time, agent, decision, host names; no
+                        text), then asks you to type "yes" in your own terminal; the code is spent only
+                        then. --dry-run shows the same without enrolling
   egress status         Whether this machine is enrolled in a company trust list, and what is in force
   egress sync           Fetch the company trust list now (the guard also does it every 15 minutes)
+  egress leave          Stop following the company trust list on this machine (removes the enrolment
+                        and the saved list; the guard asks as before)
   --proofgit            init: also write the tokenless ProofGit server (what \`proofgit\` writes).
                         doctor: check it; --codex/--copilot then say which agents must have it
   --proofgit-url <base> ProofGit to sign in to (default ${DEFAULT_PROOFGIT_URL})
@@ -640,6 +665,9 @@ async function main(): Promise<void> {
   if (opts.gitBackstop && command !== "init") {
     fail("--git-backstop is for `init`: it installs the git push backstop. `doctor` checks it once it is there.");
   }
+  if (opts.iocFeed && command !== "init") {
+    fail("--ioc-feed is for `init`: it sets where the egress guard fetches its IOC feed. `doctor` shows the setting.");
+  }
   if (opts.live && (command !== "doctor" || opts.repo)) {
     fail("--live is for `doctor` (without --repo): it asks ProofMEM whether the memory hooks' key still works.");
   }
@@ -654,17 +682,21 @@ async function main(): Promise<void> {
   if (command === "proofgit") { runProofgit(opts); return; }
   if (command === "connect") { runConnect(opts); return; }
   if (command === "egress") {
-    if (opts.subcommand === "status" || opts.subcommand === "sync") {
+    if (opts.subcommand === "status" || opts.subcommand === "sync" || opts.subcommand === "leave") {
       if (opts.days !== null || opts.apply || opts.json) fail("--days, --json and --apply are for `egress review`.");
       const trust = (await loadGuard()) as unknown as TrustGuardApi;
       if (opts.subcommand === "status") {
         for (const line of statusLines(egressAllowlistPath(), trust)) console.log(line);
         return;
       }
+      if (opts.subcommand === "leave") {
+        process.exitCode = leaveCompany(egressAllowlistPath(), trust);
+        return;
+      }
       process.exitCode = await syncCompany(egressAllowlistPath(), join(homedir(), ".claude", "state"), trust);
       return;
     }
-    if (opts.subcommand !== "review") fail(`unknown egress command: ${opts.subcommand ?? "(none)"}\nRun \`bnl-harness egress review\`, \`egress status\` or \`egress sync\`.`);
+    if (opts.subcommand !== "review") fail(`unknown egress command: ${opts.subcommand ?? "(none)"}\nRun \`bnl-harness egress review\`, \`egress status\`, \`egress sync\` or \`egress leave\`.`);
     const { code } = await runReview({ days: opts.days ?? 30, apply: opts.apply, json: opts.json }, await loadGuard());
     process.exitCode = code;
     return;
@@ -686,8 +718,8 @@ async function main(): Promise<void> {
     assertAntigravityInstallTarget(antigravityConfigHome(opts.antigravityHome));
   }
   // --hooks mints a key, so it must have a target to give it to.
-  if (opts.hooks && !opts.copilot && !opts.codex) {
-    fail("--hooks installs the memory hooks for --copilot and --codex; add at least one of them.");
+  if (opts.hooks && !opts.copilot && !opts.codex && !opts.claude) {
+    fail("--hooks installs the memory hooks for --claude, --codex and --copilot; add at least one of them.");
   }
   // A Blue Note ID sign-in may mint one key, the memory hooks' (ProofMEM, 2026-11-28). --mint-token's
   // Codex token is a key of its own, so it needs the console's Harness connect key, given with --token.
@@ -706,6 +738,7 @@ async function main(): Promise<void> {
     if (opts.copilot && opts.skills) assertSkillsInstallTarget(copilotPaths(copilotHome(opts.copilotHome)).skills);
     if (opts.copilot && opts.hooks) assertCopilotHooksTarget(copilotHome(opts.copilotHome));
     if (opts.codex && opts.hooks) assertCodexHooksTarget(codexHomeDir());
+    if (opts.claude && opts.hooks) assertClaudeMemoryTarget();
     if (opts.codex && opts.skills) assertSkillsInstallTarget(codexSkillsRoot());
     if (opts.egressGuard && !claudeRunsOwnGuard()) assertClaudeGuardTarget();
     if (opts.gitBackstop) assertBackstopTarget(gitRunner());
@@ -794,10 +827,16 @@ async function main(): Promise<void> {
       const bin = findClaude();
       claudeGuard = applyClaudeGuard(claudeGuardPaths().root, bin ? claudeRunnerFor(bin) : null);
     }
+    // The memory plugin likewise: its files are written, Claude Code enables it.
+    let claudeMemory: ClaudeGuardOutcome | null = null;
+    if (claudeMemoryPlanned(changes)) {
+      const bin = findClaude();
+      claudeMemory = applyClaudeMemory(claudeMemoryPaths().root, bin ? claudeRunnerFor(bin) : null);
+    }
     // The backstop's files are written; git's global core.hooksPath is pointed at them last.
     const backstop = opts.gitBackstop && !isBackstopSkipped(changes) ? applyBackstop(gitRunner()) : null;
-    printNextSteps(bundle, opts, changes, egress, claudeGuard, backstop);
-    if (claudeGuard?.state === "failed" || backstop?.state === "failed") process.exitCode = 1;
+    printNextSteps(bundle, opts, changes, egress, claudeGuard, backstop, claudeMemory);
+    if (claudeGuard?.state === "failed" || backstop?.state === "failed" || claudeMemory?.state === "failed") process.exitCode = 1;
   } else {
     if (egress) {
       printEgressSteps(egress, opts, changes);
@@ -879,6 +918,34 @@ function printClaudeGuardSteps(
     console.log(`  ${next()} Enable the egress guard in Claude Code (there is no \`claude\` on PATH, so it was not done):`);
   }
   for (const c of commands) console.log(`     ${c}`);
+}
+
+/** True when this run wrote (or would write) the Claude Code memory plugin. */
+function claudeMemoryPlanned(changes: FileChange[]): boolean {
+  const hooks = claudeMemoryPaths().hooks;
+  return changes.some((c) => c.path === hooks);
+}
+
+/** What became of the Claude Code memory plugin: enabled, or the commands to run. */
+function printClaudeMemorySteps(outcome: ClaudeGuardOutcome | null, next: () => string, hookExpiry: string): void {
+  const paths = claudeMemoryPaths();
+  if (outcome?.state === "installed") {
+    console.log(`  Claude Code memory hooks: the proofmem-memory plugin is enabled. Claude Code reads it from ${paths.plugin},`);
+    console.log("     so it takes effect in every new session, and after /reload-plugins in one already open.");
+  } else {
+    if (outcome?.state === "failed") {
+      console.log(`  WARNING Claude Code did not enable the memory plugin: \`${outcome.command}\` failed: ${oneLine(outcome.detail)}`);
+      console.log("     Its files are written. Run these two commands yourself, then start a new Claude Code session:");
+    } else {
+      console.log(`  ${next()} Enable the memory hooks in Claude Code (there is no \`claude\` on PATH, so it was not done):`);
+    }
+    console.log(`     claude plugin marketplace add "${paths.root}"`);
+    console.log(`     claude plugin install ${CLAUDE_MEMORY_ID}`);
+  }
+  console.log("     At session start they add this repository's ProofMEM memory, and on each prompt the notes");
+  console.log("     it needs. They only read: nothing is written to ProofMEM.");
+  console.log(`     Their hook key is in ${hookKeyPath()}: owner-only, never in MCP config${hookExpiry}.`);
+  console.log("     To renew it, run this same command again (`doctor --claude` warns 14 days ahead).");
 }
 
 /** What became of the git backstop: set, already set, left for another, or the command that failed. */
@@ -1167,7 +1234,7 @@ function keyOnlyNeedsMcpKey(opts: Options): boolean {
  */
 function isEgressOnlyRun(opts: Options): boolean {
   return (
-    (opts.egressGuard || opts.gitBackstop) &&
+    (opts.egressGuard || opts.gitBackstop || opts.iocFeed !== null) &&
     !opts.claude && !opts.codex && !opts.copilot && !opts.antigravity &&
     !opts.proofgit && !opts.hooks && !opts.mintToken && !opts.explicitMintToken &&
     opts.token === null && opts.harnessHome === null
@@ -1190,6 +1257,9 @@ function planEgressOnly(opts: Options, egress: EgressPlan | null, guard: GuardMa
   if (opts.gitBackstop) {
     changes.push(...planBackstop({ git: gitRunner(), egressMissingAllowlist: egressMissing }));
   }
+  // A run that connects to no server only writes the IOC feed setting when asked (--ioc-feed).
+  const feed = planIocFeedSetting({ explicit: opts.iocFeed, baseUrl: null, installsGuard: opts.egressGuard || opts.gitBackstop });
+  if (feed) changes.push(feed);
   return changes;
 }
 
@@ -1527,6 +1597,8 @@ async function runDoctor(opts: Options): Promise<void> {
   }
   const failures: string[] = [];
   const warnings: string[] = [];
+  // Codex hooks of ours with no approval on record: installed, but Codex runs none of them yet.
+  let codexPending: string[] = [];
   // An empty exported HARNESS_HOME counts as unset.
   let harnessHome = opts.harnessHome ?? (process.env["HARNESS_HOME"] || null);
   // A plain `init` sets up no Codex and needs no HARNESS_HOME, so the doctor checks only what was
@@ -1676,6 +1748,7 @@ async function runDoctor(opts: Options): Promise<void> {
     const status = codexHooksStatus(codexHome, hookKeyPath());
     failures.push(...status.failures);
     warnings.push(...status.warnings);
+    codexPending = status.pending;
     const mode = codexEgressMode(codexHome);
     if (mode !== null) {
       egressLines.push({
@@ -1683,6 +1756,15 @@ async function runDoctor(opts: Options): Promise<void> {
         line: egressDoctor("Codex hooks'", "init --codex --hooks --egress-allowlist", mode, failures, warnings),
       });
     }
+  }
+
+  // --- Claude Code's memory plugin: asked for (--claude --hooks), or written by an earlier install. --
+  const checkClaudeMemory = (opts.hooks && opts.claude) || claudeMemoryInstalled();
+  if (checkClaudeMemory) {
+    const bin = findClaude();
+    const status = claudeMemoryStatus(bin ? runnerFor(bin, process.env, 30_000) : null, hookKeyPath());
+    failures.push(...status.failures);
+    warnings.push(...status.warnings);
   }
 
   // --- Claude Code's egress guard plugin, once `init --egress-guard` has written it. ------------
@@ -1729,17 +1811,17 @@ async function runDoctor(opts: Options): Promise<void> {
   }
 
   // --- The door: whether the memory hooks serve --dir at all, as door.mjs decides for them. ----
-  const door = checkCopilotHooks || checkCodexHooks ? await doorVerdict(opts.dir) : null;
+  const door = checkCopilotHooks || checkCodexHooks || checkClaudeMemory ? await doorVerdict(opts.dir) : null;
   if (door?.source === "invalid") failures.push(invalidDoorFailure(door.file));
 
   // --- The hook key: its recorded expiry and label, and where to revoke an old one. A renewal leaves
   // the previous key valid until it expires, because ProofMEM has no call for a key to revoke itself.
   let hookKeyLine: string | null = null;
-  if (checkCopilotHooks || checkCodexHooks) {
+  if (checkCopilotHooks || checkCodexHooks || checkClaudeMemory) {
     const keyFile = hookKeyPath();
     const expires = hookKeyExpiresAt(keyFile, undefined);
     const label = hookKeyLabel(keyFile);
-    const memoryApi = [cpPaths.config, codexHookPaths(codexHome).config]
+    const memoryApi = [cpPaths.config, codexHookPaths(codexHome).config, claudeMemoryPaths().config]
       .map((path) => {
         try {
           return (JSON.parse(readIfExists(path) ?? "null") as Record<string, unknown> | null)?.["memoryApiUrl"];
@@ -1945,7 +2027,15 @@ async function runDoctor(opts: Options): Promise<void> {
     console.log("  Codex config  not set up (skipped); run `init --codex` to add Codex");
   }
   if (checkCodexHooks) {
-    console.log(`  Codex hooks   ${failures.some((v) => v.startsWith("Codex hook")) ? "FAIL" : "ok"}`);
+    const codexHooksLine = failures.some((v) => v.startsWith("Codex hook"))
+      ? "FAIL"
+      : codexPending.length
+        ? `installed, not active yet: ${codexPending.length} waiting for approval in Codex`
+        : "ok";
+    console.log(`  Codex hooks   ${codexHooksLine}`);
+  }
+  if (checkClaudeMemory) {
+    console.log(`  Claude hooks  ${failures.some((v) => v.startsWith("Claude Code memory") || v.includes(CLAUDE_MEMORY_ID)) ? "FAIL" : "ok"}`);
   }
   if (checkClaudeGuard) {
     console.log(`  Claude guard  ${failures.some((v) => v.startsWith("Claude Code egress")) ? "FAIL" : "ok"}`);
@@ -1978,7 +2068,7 @@ async function runDoctor(opts: Options): Promise<void> {
   } else {
     console.log("  ProofGit      not set up (skipped); run `bnl-harness proofgit` to add it");
   }
-  if ((checkCodex && codexTokenMode) || opts.antigravity || checkCopilotHooks || checkCodexHooks) {
+  if ((checkCodex && codexTokenMode) || opts.antigravity || checkCopilotHooks || checkCodexHooks || checkClaudeMemory) {
     console.log(`  credential    ${failures.some((v) => v.includes("credential store")) ? "FAIL" : "ok"}`);
   } else if (checkCodex) {
     console.log(`  credential    none needed (Codex signs in with OAuth: codex mcp login ${codexServer})`);
@@ -2006,7 +2096,9 @@ async function runDoctor(opts: Options): Promise<void> {
   console.log(`  gt            ${oneLine(gtLine(gtStatus()))}`);
   for (const warning of warnings) console.log(`  WARN ${warning}`);
   if (failures.length) fail(`doctor found ${failures.length} problem(s):\n- ${failures.join("\n- ")}`);
-  console.log("\nInstallation is healthy.");
+  // Not a failure (nothing to rerun), but not healthy either: Codex runs no hook it has no approval for.
+  const notActive = codexNotActiveVerdict(codexPending);
+  console.log(notActive ? `\n${notActive}` : "\nInstallation is healthy.");
 }
 
 /**
@@ -2397,6 +2489,11 @@ function planAll(
     changes.push(...planClaudeGuard({ matchers: guard, egressMissingAllowlist: egressMissing }));
   }
 
+  // --- Claude Code: with --hooks, the memory plugin (Claude Code enables it after apply). ------
+  if (opts.claude && opts.hooks && hookKey) {
+    changes.push(...planClaudeMemory({ hookTokenFile: hookKey.file, memoryApiUrl: memoryApiUrlFor(bundle.endpoint.mcp_url) }));
+  }
+
   // --- The git backstop: with --git-backstop, its folder (core.hooksPath is set after apply). ---
   if (opts.gitBackstop) {
     changes.push(...planBackstop({ git: gitRunner(), egressMissingAllowlist: egressMissing }));
@@ -2425,6 +2522,14 @@ function planAll(
       verifyGate: opts.verifyGate,
       egressMissingAllowlist: egressMissing,
     }));
+  }
+
+  // --- The egress guard's IOC feed setting: --ioc-feed, or off for a guard on a self-hosted install. --
+  {
+    const installsGuard =
+      opts.egressGuard || opts.gitBackstop || (opts.hooks && (opts.copilot || opts.codex)) || opts.antigravity;
+    const feed = planIocFeedSetting({ explicit: opts.iocFeed, baseUrl: opts.baseUrl, installsGuard });
+    if (feed) changes.push(feed);
   }
 
   // --- Optional: materialize the hosted routing the console edits. -----------------------
@@ -2529,7 +2634,8 @@ function printNextSteps(
   changes: FileChange[],
   egress: EgressPlan | null = null,
   claudeGuard: ClaudeGuardOutcome | null = null,
-  backstop: BackstopOutcome | null = null
+  backstop: BackstopOutcome | null = null,
+  claudeMemory: ClaudeGuardOutcome | null = null
 ): void {
   console.log("Done.\n");
   let step = 0;
@@ -2618,6 +2724,7 @@ function printNextSteps(
     console.log(`     Their hook key is in ${hookKeyPath()}: owner-only, never in MCP config${hookExpiry}.`);
     console.log("     To renew it, run this same command again (`doctor --codex` warns 14 days ahead).");
   }
+  if (claudeMemoryPlanned(changes)) printClaudeMemorySteps(claudeMemory, next, hookExpiry);
   if (opts.skills && (opts.copilot || opts.codex)) {
     console.log(`  Skills: ${PRODUCT_SKILLS.join(", ")} installed for ${[opts.codex && "Codex", opts.copilot && "Copilot"].filter(Boolean).join(" and ")}.`);
   }
@@ -2667,6 +2774,15 @@ async function version(): Promise<string> {
 
 function log(msg: string): void {
   console.log(msg);
+}
+
+/** `--ioc-feed <on|off|https URL>`, or the parse error as a usage failure. */
+function parseIocFeedArg(value: string): IocFeedChoice {
+  try {
+    return parseIocFeedOption(value);
+  } catch (error) {
+    fail((error as Error).message);
+  }
 }
 
 function fail(msg: string): never {

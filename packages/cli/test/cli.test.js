@@ -1009,7 +1009,11 @@ test("init --copilot --hooks installs read-only memory hooks with one hook key, 
     assert.equal(asCopilot("git status"), "");
     // ...and, with test/no-feed-refresh.mjs in effect, never started a feed refresh: the guard records an
     // attempt in ioc-feed.checked.json BEFORE it spawns one, so no such file means no network from this test.
-    assert.deepEqual(filesUnder(env.HOME).filter((f) => basename(f).startsWith("ioc-feed")), []);
+    assert.deepEqual(filesUnder(env.HOME).filter((f) => /^ioc-feed(\.checked)?\.json$/.test(basename(f))), []);
+    // This server is not proofmem.com, so init turned the guard's feed fetch off (F35), and said so.
+    const feedSetting = join(env.HOME, ".claude", "security", "ioc-feed.config.json");
+    assert.equal(JSON.parse(readFileSync(feedSetting, "utf8")).feed, "off");
+    assert.match(flatText(r.stdout), /off: the egress guard fetches no IOC feed, because this install's server is not proofmem\.com/);
 
     // The installed shim loads from its own folder alone and answers the probe.
     const probe = JSON.parse(execFileSync(process.execPath, [join(scripts, "copilot-hook.mjs"), "probe"], { encoding: "utf8" }));
@@ -1020,7 +1024,8 @@ test("init --copilot --hooks installs read-only memory hooks with one hook key, 
     assert.match(doctor.stdout, /Copilot\s+ok/);
     assert.match(doctor.stdout, /credential\s+ok/);
     assert.match(doctor.stdout, /egress\s+IOC-only: no allowlist yet/);
-    assert.match(doctor.stdout, /IOC feed\s+none yet: the guard fetches it from proofmem\.com/);
+    assert.match(doctor.stdout, /IOC feed\s+fetching off \(.*ioc-feed\.config\.json\): no saved copy; the guard uses its built-in domains/);
+    assert.doesNotMatch(doctor.stdout, /IOC feed\s+none yet: the guard fetches it from proofmem\.com/);
     assert.doesNotMatch(doctor.stdout + doctor.stderr, /cmem_minted/);
     // Without the git backstop the doctor warns about VS Code; once it is installed, it does not.
     assert.match(flatText(doctor.stdout), /WARN Copilot in VS Code does not run hooks before every tool call .*`init --git-backstop`/);
@@ -1072,12 +1077,12 @@ test("--hooks puts the hook key in ~/.proofmem when PROOFMEM_HOME is unset", asy
   });
 });
 
-test("--hooks needs --copilot or --codex, and refuses before contacting the server", async () => {
+test("--hooks needs --claude, --codex or --copilot, and refuses before contacting the server", async () => {
   const dir = mkdtempSync(join(tmpdir(), "bnl-cli-"));
   for (const extra of [[], ["--mint-token"]]) {
     const r = await run(["init", "--url", "http://127.0.0.1:1", "--token", "cmem_unused", "--dir", dir, "--hooks", ...extra]);
     assert.notEqual(r.code, 0, extra.join(" "));
-    assert.match(r.stderr, /--hooks installs the memory hooks for --copilot and --codex/, extra.join(" "));
+    assert.match(r.stderr, /--hooks installs the memory hooks for --claude, --codex and --copilot/, extra.join(" "));
   }
   assert.equal(existsSync(join(dir, ".mcp.json")), false);
 });
@@ -1441,7 +1446,11 @@ test("init --codex --hooks registers the Codex memory hooks after the existing o
     const doctor = () => run(["doctor", "--codex", "--dir", dir], { ...env, HARNESS_HOME: "" });
     const first = await doctor();
     assert.equal(first.code, 0, first.stdout + first.stderr);
-    assert.match(first.stdout, /Codex hooks\s+ok/);
+    // Nothing is broken, but Codex runs none of the three hooks until a person approves them (F38).
+    assert.match(first.stdout, /Codex hooks\s+installed, not active yet: 3 waiting for approval in Codex/);
+    assert.match(flatText(first.stdout), /Installed, but not active yet: Codex runs a hook only after a person approves it/);
+    assert.match(flatText(first.stdout), /Start `codex` in a terminal, approve them in its hook review, then run `doctor` again\./);
+    assert.doesNotMatch(first.stdout, /Installation is healthy/);
     assert.match(first.stdout, /egress\s+IOC-only: no allowlist yet/);
     assert.match(first.stdout, /WARN Codex has no approval on record for the egress guard/);
     assert.match(first.stdout, /credential\s+ok/);
@@ -1460,6 +1469,9 @@ test("init --codex --hooks registers the Codex memory hooks after the existing o
     const approved = await doctor();
     assert.equal(approved.code, 0, approved.stdout + approved.stderr);
     assert.doesNotMatch(approved.stdout, /no approval on record/);
+    assert.match(approved.stdout, /Codex hooks\s+ok/);
+    assert.match(approved.stdout, /Installation is healthy\./);
+    assert.doesNotMatch(approved.stdout, /not active yet/);
 
     // A rerun moves nothing and rewrites nothing in hooks.json, and keeps Codex's approvals.
     const before = readFileSync(hooksFile, "utf8");
@@ -1523,7 +1535,8 @@ test("--codex --copilot --hooks: one mint, one hook key for both agents", async 
     assert.equal(JSON.parse(readFileSync(join(env.COPILOT_HOME, "proofmem", "config.json"), "utf8")).hookTokenFile, keyPath);
     const doctor = await run(["doctor", "--codex", "--copilot", "--dir", dir], { ...env, HARNESS_HOME: "" });
     assert.equal(doctor.code, 0, doctor.stdout + doctor.stderr);
-    assert.match(doctor.stdout, /Codex hooks\s+ok/);
+    // Installed and sound; Codex has approved none of the three hooks yet, so they do not run (F38).
+    assert.match(doctor.stdout, /Codex hooks\s+installed, not active yet: 3 waiting for approval in Codex/);
     assert.match(doctor.stdout, /Copilot\s+ok/);
   });
 });
@@ -2803,6 +2816,70 @@ test("init --egress-guard: the plugin is written, Claude Code enables it, and th
   });
 });
 
+test("init --claude --hooks: the memory plugin is written on the hook key, Claude Code enables it, and the doctor checks it", async () => {
+  const calls = [];
+  await withServer(trackingBootstrapHandler(calls), async (url) => {
+    const fixture = antigravityFixture();
+    const claude = withClaude(fixture);
+    const r = await run(["init", "--url", url, "--token", "cmem_stub_token_for_tests", "--dir", fixture.dir, "--claude", "--hooks"], claude.env);
+    assert.equal(r.code, 0, r.stdout + r.stderr);
+    assert.equal(calls.filter((v) => v === "1").length, 1, "one mint: the hook key");
+    const root = join(fixture.env.PROOFMEM_HOME, "claude-memory");
+    assert.deepEqual(claude.calls().filter((a) => a[0] === "plugin"), [
+      ["plugin", "marketplace", "add", root.replace(/\\/g, "/")], ["plugin", "install", "proofmem-memory@proofmem-memory-local"],
+    ]);
+    const plugin = join(root, "proofmem-memory");
+    const hooks = JSON.parse(readFileSync(join(plugin, "hooks", "hooks.json"), "utf8")).hooks;
+    assert.deepEqual(Object.keys(hooks), ["SessionStart", "UserPromptSubmit"]);
+    const config = JSON.parse(readFileSync(join(plugin, "config.json"), "utf8"));
+    assert.equal(config.hookTokenFile, fixture.hookKey);
+    assert.match(readFileSync(fixture.hookKey, "utf8"), /^cmem_/);
+    assertOwnerOnly(fixture.hookKey, "the hook key");
+    for (const file of filesUnder(root)) assert.doesNotMatch(readFileSync(file, "utf8"), /cmem_minted|cmem_stub/, `${file} holds no key`);
+    assert.doesNotMatch(readFileSync(join(fixture.dir, ".mcp.json"), "utf8"), /cmem_/);
+    const out = flatText(r.stdout);
+    assert.match(out, /Claude Code memory hooks: the proofmem-memory plugin is enabled/);
+    assert.match(out, /They only read: nothing is written to ProofMEM/);
+
+    // The installed shim, run as Claude Code runs it, answers the probe.
+    const probe = JSON.parse(execFileSync(process.execPath, [join(plugin, "scripts", "claude-memory-hook.mjs"), "probe"], { encoding: "utf8" }));
+    assert.equal(probe.adapter, "claude");
+
+    const doctor = await run(["doctor", "--dir", fixture.dir], { ...claude.env, HARNESS_HOME: "" });
+    assert.equal(doctor.code, 0, doctor.stdout + doctor.stderr);
+    assert.match(doctor.stdout, /Claude hooks\s+ok/);
+
+    const stateFile = join(fixture.env.CLAUDE_CONFIG_DIR, "fake-plugins.json");
+    const state = JSON.parse(readFileSync(stateFile, "utf8"));
+    state.plugins["proofmem-memory@proofmem-memory-local"].enabled = false;
+    writeFileSync(stateFile, JSON.stringify(state));
+    const disabled = await run(["doctor", "--dir", fixture.dir], { ...claude.env, HARNESS_HOME: "" });
+    assert.equal(disabled.code, 1);
+    assert.match(disabled.stdout, /Claude hooks\s+FAIL/);
+    assert.match(flatText(disabled.stdout + disabled.stderr), /claude plugin enable proofmem-memory@proofmem-memory-local/);
+  });
+});
+
+test("init --claude --hooks is refused over hand-installed Caveau memory hooks, before any request; --hooks alone names --claude", async () => {
+  const calls = [];
+  await withServer(trackingBootstrapHandler(calls), async (url) => {
+    const fixture = antigravityFixture();
+    const claude = withClaude(fixture);
+    mkdirSync(fixture.env.CLAUDE_CONFIG_DIR, { recursive: true });
+    writeFileSync(join(fixture.env.CLAUDE_CONFIG_DIR, "settings.json"), JSON.stringify({ hooks: {
+      UserPromptSubmit: [{ hooks: [{ type: "command", command: "node C:/Users/x/.claude/hooks/memory-door.mjs prompt" }] }] } }));
+    const r = await run(["init", "--url", url, "--token", "cmem_stub_token_for_tests", "--dir", fixture.dir, "--claude", "--hooks"], claude.env);
+    assert.equal(r.code, 1);
+    assert.match(flatText(r.stderr), /already runs the Caveau memory hooks \(UserPromptSubmit: memory-door\)/);
+    assert.deepEqual(calls, [], "refused before anyone signs in or mints");
+    assert.equal(existsSync(join(fixture.env.PROOFMEM_HOME, "claude-memory")), false);
+
+    const bare = await run(["init", "--url", url, "--dir", fixture.dir, "--hooks"], claude.env);
+    assert.equal(bare.code, 1);
+    assert.match(bare.stderr, /--hooks installs the memory hooks for --claude, --codex and --copilot/);
+  });
+});
+
 test("init --egress-guard: no claude on PATH prints the commands; a failing claude exits 1; the doctor says it is not installed", async () => {
   await withServer(bootstrapHandler, async (url) => {
     const fixture = antigravityFixture();
@@ -3014,6 +3091,45 @@ test("init --egress-guard --dry-run needs no sign-in and writes nothing; it work
   assert.equal(existsSync(join(fixture.dir, ".mcp.json")), false);
 });
 
+test("init --ioc-feed alone: no sign-in, no request; it writes the setting the guard reads, and only init takes it", async () => {
+  const calls = [];
+  await withServer(trackingBootstrapHandler(calls), async (url) => {
+    const dir = mkdtempSync(join(tmpdir(), "bnl-cli-"));
+    const env = isolatedHome();
+    const setting = join(env.HOME, ".claude", "security", "ioc-feed.config.json");
+    const off = await runNoNetwork(["init", "--url", url, "--dir", dir, "--ioc-feed", "off"], env);
+    assert.equal(off.code, 0, off.stdout + off.stderr);
+    assert.deepEqual(off.fetched, []);
+    assert.deepEqual(calls, []);
+    assert.equal(existsSync(join(dir, ".mcp.json")), false);
+    assert.equal(JSON.parse(readFileSync(setting, "utf8")).feed, "off");
+    assert.match(flatText(off.stdout), /off: the egress guard fetches no IOC feed/);
+
+    const mirrorUrl = "https://mirror.acme.example/security/ioc-feed.json";
+    const mirror = await runNoNetwork(["init", "--url", url, "--dir", dir, "--ioc-feed", mirrorUrl], env);
+    assert.equal(mirror.code, 0, mirror.stdout + mirror.stderr);
+    assert.deepEqual(mirror.fetched, []);
+    const saved = JSON.parse(readFileSync(setting, "utf8"));
+    assert.equal(saved.url, mirrorUrl);
+    assert.equal(saved.feed, undefined);
+
+    const dry = await runNoNetwork(["init", "--url", url, "--dir", dir, "--ioc-feed", "on", "--dry-run"], env);
+    assert.equal(dry.code, 0, dry.stdout + dry.stderr);
+    assert.equal(JSON.parse(readFileSync(setting, "utf8")).url, mirrorUrl, "--dry-run writes nothing");
+
+    for (const bad of ["sometimes", "http://mirror.acme.example/feed.json", "https://mirror.acme.example/feed.json?k=v"]) {
+      const r = await runNoNetwork(["init", "--url", url, "--dir", dir, "--ioc-feed", bad], env);
+      assert.equal(r.code, 1, bad);
+      assert.match(r.stderr, /--ioc-feed takes on, off or a plain https URL/, bad);
+    }
+    const misuse = await runNoNetwork(["doctor", "--dir", dir, "--ioc-feed", "on"], env);
+    assert.equal(misuse.code, 1);
+    assert.match(misuse.stderr, /--ioc-feed is for `init`/);
+    assert.equal(JSON.parse(readFileSync(setting, "utf8")).url, mirrorUrl, "a refused run changed nothing");
+    assert.deepEqual(calls, []);
+  });
+});
+
 test("init --git-backstop alone: no sign-in, no request, no .mcp.json, outside any repository", async () => {
   const calls = [];
   await withServer(trackingBootstrapHandler(calls), async (url) => {
@@ -3202,12 +3318,17 @@ test("key-only server: --codex --hooks --claude gives Codex and Claude Code one 
   const stub = keyOnlyServerStub();
   await withServer(stub.handler, async (url) => {
     const dir = mkdtempSync(join(tmpdir(), "bnl-cli-"));
-    const env = isolatedHome();
+    const claude = withClaude({ env: isolatedHome() });
+    const env = claude.env;
     const r = await run([
       "init", "--url", url, "--token", "cmem_stub_token_for_tests", "--dir", dir, "--codex", "--hooks", "--claude", "--no-skills",
     ], env);
     assert.equal(r.code, 0, r.stderr);
     assert.equal(stub.mints, 2, "the hook key, then the MCP key");
+    // --claude --hooks also gives Claude Code the memory plugin, on the same hook key, never the MCP key (F41).
+    const memConfig = JSON.parse(readFileSync(join(env.PROOFMEM_HOME, "claude-memory", "proofmem-memory", "config.json"), "utf8"));
+    assert.equal(memConfig.hookTokenFile, join(env.PROOFMEM_HOME, "hook-token"));
+    assert.ok(claude.calls().some((a) => a[1] === "install" && a[2] === "proofmem-memory@proofmem-memory-local"));
     const hookKey = readFileSync(join(env.PROOFMEM_HOME, "hook-token"), "utf8").trim();
     const mcpKey = readFileSync(join(env.PROOFMEM_HOME, "mcp-token"), "utf8").trim();
     const codexKey = /PROOFMEM_TOKEN=(\S+)/.exec(readFileSync(join(env.CODEX_HOME, ".env"), "utf8"))?.[1];

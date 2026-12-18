@@ -13,7 +13,8 @@ The security parts need no account and no sign-in at all:
 `npx @bluenotelogic/harness init --egress-guard` (the egress guard for Claude Code) and
 `npx @bluenotelogic/harness init --git-backstop` (a check on every `git push` on the machine) install
 without signing in and without a ProofMEM account, and installing them contacts no server (the
-guard itself later fetches the signed daily list of campaign domains); see [Egress guard](#egress-guard).
+guard itself later fetches the signed daily list of campaign domains from proofmem.com, unless
+`--ioc-feed off`); see [Egress guard](#egress-guard).
 
 Run it from inside your project. Started in your home folder, or in a folder that is not inside a
 git repository, `init` (and `proofgit`) stops before you sign in and writes nothing; to configure
@@ -43,6 +44,38 @@ teammate, and there is nothing in it to rotate.
 That is the entire point of this tool. The setup it replaces meant pasting a bearer token by
 hand into `.mcp.json`, `~/.claude.json`, `~/.codex/config.toml` and a VS Code roaming
 profile — and rotating anything meant editing every one of them again.
+
+## Memory hooks in Claude Code
+
+```bash
+npx @bluenotelogic/harness init --claude --hooks
+```
+
+`--claude --hooks` also gives Claude Code ProofMEM's memory hooks. At session start they add the
+repository's memory to the conversation, and on each prompt the notes it needs, as Claude Code's
+`additionalContext` (at most 10,000 characters, Claude Code's own cap). They only read: nothing
+runs on a tool call or on Stop, and nothing is written to ProofMEM. They serve only the repositories
+the door lets through, like the Codex and Copilot hooks.
+
+They come as a local plugin, like the egress guard's: `init` writes the folder
+`~/.proofmem/claude-memory` (a marketplace, `proofmem-memory-local`, with one plugin,
+`proofmem-memory`), then has Claude Code add the marketplace and install the plugin
+(`claude plugin marketplace add`, `claude plugin install proofmem-memory@proofmem-memory-local`).
+Claude Code's own settings are never written. Without `claude` on your `PATH`, `init` prints the
+two commands instead. A new session picks the plugin up, or `/reload-plugins` in an open one.
+
+The hooks use the shared hook key in `~/.proofmem/hook-token` (owner-only, 90 days), the same one the
+Codex and Copilot hooks use. The plugin's `config.json` names that file and holds no key, and no key
+goes into the repository or into Claude Code's settings. On a key-only server (see
+[Self-hosted ProofMEM](#self-hosted-proofmem)) `init` mints the hook key from your harness key,
+separately from Claude Code's MCP key in `~/.proofmem/mcp-token`.
+
+If your Claude Code `settings.json` already runs the Caveau memory hooks (`memory-door.mjs`,
+`caveau-session-start.mjs` or `caveau-user-prompt.mjs`), `init --claude --hooks` stops before signing
+in: the plugin would add the same memory twice. If one appears later, there or in a project's
+`.claude/settings.json` or `.claude/settings.local.json`, the plugin stands down for that event.
+To remove the hooks: `claude plugin uninstall proofmem-memory@proofmem-memory-local`, then
+`claude plugin marketplace remove proofmem-memory-local`.
 
 ## Codex
 
@@ -112,7 +145,8 @@ Specific to Codex:
   It lists the hooks that need review: type `/hooks` and trust the two ProofMEM memory hooks and
   the egress guard. That approval covers the Codex IDE extension too, which then runs them the same
   way (checked with extension 26.901). Codex asks again whenever a hook changes. This CLI never
-  records an approval itself, and `doctor --codex` warns while one is missing.
+  records an approval itself. While one is missing, `doctor --codex` warns for each hook and ends
+  with "Installed, but not active yet" instead of "Installation is healthy".
 - **The egress guard** (see [Egress guard](#egress-guard)) is added as one `PreToolUse` group,
   after every other, for `Bash` and `apply_patch`; its script is in `~/.codex/proofmem/scripts/`.
   Until you approve it, Codex checks no command. If `hooks.json` already runs an
@@ -253,7 +287,7 @@ reliable block, so add `--git-backstop` (see [Egress guard](#egress-guard)), whi
 check every push; `doctor --copilot` warns until it is installed. The Copilot CLI runs the hook
 before every call.
 
-`--hooks` needs `--copilot` or `--codex`; for Codex, see [Memory hooks in Codex](#memory-hooks-in-codex).
+`--hooks` needs `--claude`, `--codex` or `--copilot`; for Claude Code, see [Memory hooks in Claude Code](#memory-hooks-in-claude-code), and for Codex, [Memory hooks in Codex](#memory-hooks-in-codex).
 
 ## ProofGit
 
@@ -457,7 +491,16 @@ The CLI sees that the server takes keys only and mints each agent's key from you
   safe to commit; every developer who runs `init` gets their own key file.
 - Codex: the key goes to `~/.codex/.env` as `PROOFMEM_TOKEN`. `--hooks` adds the memory hooks with
   a separate hook key in `~/.proofmem/hook-token`; approve the hooks once in Codex (`/hooks`).
+- Claude Code's memory hooks (`--claude --hooks`) use the same hook key; see
+  [Memory hooks in Claude Code](#memory-hooks-in-claude-code).
 - GitHub Copilot and Google Antigravity are not set up on a key-only server yet.
+
+When this run installs an egress guard (`--hooks` with Codex, or `--egress-guard`), it also turns the
+guard's daily IOC feed fetch **off**: the feed comes from proofmem.com, which a self-hosted install
+never otherwise calls, and your server does not serve one. The guard still refuses its built-in
+campaign domains and your allowlist's `ioc` list. To have it fetch anyway, run
+`init --ioc-feed on` (proofmem.com) or `init --ioc-feed https://<your mirror>/ioc-feed.json` in your
+own terminal; see [New campaign domains, daily](#egress-guard).
 
 Without `--token`, `init` says the server offers no sign-in, points you to the Harness page and
 writes nothing. To check an install, without printing a key:
@@ -697,8 +740,9 @@ npx @bluenotelogic/harness@latest init --egress-guard --company <code>
 ```
 
 It first checks the code without using it up and shows the company, what its list trusts and
-blocks, and what the machine will report: daily counts of the hosts the guard asked about or
-refused, and which agent asked, never commands, file contents, paths or who was at the machine.
+blocks, and what the machine will report: for each ask or refusal, the time, which agent, what
+the guard decided and the host names involved, never commands, file contents, paths or who was at
+the machine. caveauAI keeps only daily totals per host.
 Only when you type `yes` does it enrol the machine. It writes `company-device.json` (the machine's
 enrolment and its token, readable only by you) and `trust-bundle.json` (the signed list) next to
 the allowlist. The guard applies the list only when its Ed25519 signature checks out against a key
@@ -710,11 +754,15 @@ anywhere. `--dry-run` shows the same preview without enrolling.
 ```bash
 npx @bluenotelogic/harness egress status   # enrolled? which list is in force, when it was fetched
 npx @bluenotelogic/harness egress sync     # fetch the list now
+npx @bluenotelogic/harness egress leave    # stop following the list on this machine
 ```
 
-To leave, an owner or admin revokes the machine on the Trust Center page; the guard stops
-getting the list, and the saved one stops counting when it expires (at most 7 days). A machine
-already enrolled is not enrolled again: revoke it, delete `company-device.json`, then enrol it.
+When an owner or admin revokes the machine on the Trust Center page, or the company no longer has
+the Trust Center, the guard removes the saved list at its next check (within about 15 minutes when
+the machine is online) and asks as before. A machine that stays offline keeps the list until it
+expires. `egress leave` removes the enrolment and the list on the machine at once; ask an owner or
+admin to revoke the machine as well. A machine already enrolled is not enrolled again: run
+`egress leave`, then enrol it with a new code.
 
 **New campaign domains, daily.** About once a day the guard fetches
 `https://proofmem.com/security/ioc-feed.json` in the background and keeps the last good copy next to
@@ -723,6 +771,23 @@ the key built into the guard, refuses one older than the copy it has, and only e
 domains to the ones it ships. The request carries no account, key or repository details, and
 nothing waits for it. `doctor` prints an `IOC feed` line and warns when the saved copy is over 7
 days old or does not verify.
+
+Where it fetches from is a setting, `ioc-feed.config.json` beside the allowlist, written by
+`init --ioc-feed`:
+
+| `--ioc-feed` | The guard |
+| --- | --- |
+| `on` (the default, also with no file) | fetches from proofmem.com about once a day |
+| `off` | fetches nothing; it keeps its built-in domains, the allowlist's `ioc` list and any copy it saved before |
+| `https://<mirror>/<path>` | fetches the same document from your mirror. It must still be signed by Blue Note Logic: the guard checks it against the same built-in key, and no other key can be added |
+
+An install against a server other than proofmem.com that adds a guard writes `off` if there is no
+setting yet (see [Self-hosted ProofMEM](#self-hosted-proofmem)); an existing setting is never changed
+without `--ioc-feed`. Like `--egress-allowlist`, the guard refuses an agent that runs `init` with
+`--ioc-feed`, and keeps agents from editing the file: run it in your own terminal. `doctor` says
+which applies: `fetching off (<file>)` with what the guard still uses, the mirror's host, or a
+warning when the file is not valid (then the guard fetches nothing until `init --ioc-feed` rewrites
+it).
 
 **Prerequisites for the hooks: bash and jq.** On Windows that is Git for Windows' bash, plus jq
 installed so that it runs from that bash (Git for Windows does not include jq); WSL bash is
@@ -755,7 +820,7 @@ server enforces each token's scopes, and no ProofMEM token can read the vault.
 | `--codex` | Configure Codex, at user level; it signs in with OAuth (`codex mcp login proofmem`) |
 | `--copilot` | Configure GitHub Copilot (VS Code and the Copilot CLI), at user level: a tokenless server in `~/.copilot/mcp-config.json` |
 | `--copilot-home <dir>` | Override the Copilot config home (default `$COPILOT_HOME` or `~/.copilot`) |
-| `--hooks` | With `--copilot` or `--codex`: also install the read-only ProofMEM memory hooks, with the shared 90-day hook key in `~/.proofmem/hook-token` (see [Memory hooks](#memory-hooks)), and the egress guard (see [Egress guard](#egress-guard)) |
+| `--hooks` | With `--claude`, `--copilot` or `--codex`: also install the read-only ProofMEM memory hooks (for Claude Code without the egress guard, which is `--egress-guard`), with the shared 90-day hook key in `~/.proofmem/hook-token` (see [Memory hooks](#memory-hooks)), and the egress guard (see [Egress guard](#egress-guard)) |
 | `--no-skills` | Do not install the ProofMEM/ProofGit skills with `--codex`/`--copilot` (or, with `connect`, for Claude Code) |
 | `--antigravity` | Install the ProofMEM Antigravity plugin, at user level (mints the same shared hook key) |
 | `--antigravity-home <dir>` | Override Antigravity config home (default `~/.gemini/config`) |
@@ -823,7 +888,15 @@ and `--copilot`, write none. The doctor checks only what you set up beyond that:
   them: the same checks, plus one ProofMEM group per event with no matcher and nowhere else, and a
   warning while Codex has no approval on record at the hooks' positions, or while the hand-installed
   Caveau memory hooks are registered too. A recorded approval proves less than it seems: Codex asks
-  again when a hook's command changes, so the doctor only reports a missing one.
+  again when a hook's command changes, so the doctor only reports a missing one. Codex runs no hook
+  without an approval, so while any is missing the `Codex hooks` line reads `installed, not active
+  yet` and the doctor ends with "Installed, but not active yet", naming the hooks and the step (start
+  `codex`, approve them in its hook review). That is not a failure: the exit code stays 0.
+- **Claude Code's memory hooks**, when you pass `--claude --hooks` or an earlier install left
+  `~/.proofmem/claude-memory`: the plugin's files and `config.json` are in place, the hook key file it
+  names exists, the installed hook loads with `node` from your `PATH`, and Claude Code lists
+  `proofmem-memory@proofmem-memory-local` as enabled and read from that folder. A warning says when
+  your `settings.json` also runs the Caveau memory hooks, because the plugin then stands down.
 - **`HARNESS_HOME`**, when it is set or `--antigravity` is used: its `.harness-generation` marker
   must be exactly `caveau-harness-v2`. Routing will not be written into an archived or
   unidentified harness. Otherwise the line reads `not set (optional)`.

@@ -33,7 +33,8 @@
 //                                    (enrolled machines only; started detached, see "Company trust bundle").
 //
 // Files: the allowlist ~/.claude/security/egress-allowlist.json (a person edits it, agents cannot), the
-// signed IOC feed beside it (ioc-feed.json + ioc-feed.checked.json), on an enrolled machine the company files
+// signed IOC feed beside it (ioc-feed.json + ioc-feed.checked.json) and the person's feed setting
+// (ioc-feed.config.json: off, or a mirror; see readIocFeedSetting), on an enrolled machine the company files
 // beside it too (company-device.json, trust-bundle.json, trust-bundle.checked.json, trust-events.cursor.json), taint
 // ~/.claude/state/taint/<session>.json, events ~/.claude/state/shield/events.jsonl. Every caller passes
 // --allowlist= and --state-dir= explicitly: no path comes from an environment variable, because
@@ -50,7 +51,7 @@
 // tool names to these (powershell -> PowerShell, create -> Write, edit -> Edit, web_fetch -> WebFetch).
 // Source of truth: caveau-harness-v2 integrations/claude-code/hooks/egress-guard.mjs. Tests:
 // test/egress-guard.test.mjs. Installer: scripts/install-egress-guard.mjs.
-import { existsSync, readFileSync, writeFileSync, mkdirSync, appendFileSync, renameSync, statSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync, mkdirSync, appendFileSync, renameSync, statSync, unlinkSync } from "node:fs";
 import { spawn, spawnSync } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
@@ -84,6 +85,9 @@ const MAX_SCAN = 400_000;
 // sequence number than the saved one is refused, so an old feed cannot be replayed. An expired feed is
 // still used (it only adds). After answering, the guard starts a detached refresh at most once a day
 // (once an hour after a failure); nothing waits for it. With no key pinned, all of this is off.
+// A person can turn the fetch off, or point it at a mirror, in ioc-feed.config.json beside the allowlist
+// (readIocFeedSetting): a self-hosted or offline install then makes no call to proofmem.com. Agents cannot
+// write that folder, and every feed still has to verify against the keys pinned here.
 export const IOC_FEED_URL = "https://proofmem.com/security/ioc-feed.json";
 export const IOC_FEED_FORMAT = "proofmem-ioc-feed/1";
 /**
@@ -102,10 +106,65 @@ const FEED_RETRY_MS = 3600_000;
 const ED25519_SPKI_PREFIX = Buffer.from("302a300506032b6570032100", "hex");
 const DOMAIN_RE = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
 
-/** Where the feed and its refresh record live: beside the allowlist, which agents cannot write. */
+/** Where the feed, its refresh record and the person's setting live: beside the allowlist, which agents cannot write. */
 export function iocFeedPaths(allowlistPath) {
   const dir = path.dirname(allowlistPath);
-  return { feed: path.join(dir, "ioc-feed.json"), checked: path.join(dir, "ioc-feed.checked.json") };
+  return {
+    feed: path.join(dir, "ioc-feed.json"),
+    checked: path.join(dir, "ioc-feed.checked.json"),
+    setting: path.join(dir, "ioc-feed.config.json"),
+  };
+}
+
+// A mirror is a plain https URL: a host, an optional port and a path of URL-safe characters. No credentials,
+// query or fragment, so nothing in it can carry data out beyond the address itself, and no shell reads it.
+const FEED_MIRROR_RE = /^https:\/\/[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?(?::\d{1,5})?(?:\/[A-Za-z0-9._~\/-]*)?$/i;
+
+/**
+ * The person's choice for the feed, from ioc-feed.config.json beside the allowlist:
+ *   no file, or {"feed": "on"}     fetch from IOC_FEED_URL (the default)
+ *   {"feed": "off"}                 fetch nothing; the built-in domains, the allowlist's "ioc" list and the
+ *                                   last good copy saved here still apply
+ *   {"url": "https://mirror/..."}   fetch the same signed document from a mirror. It must still verify
+ *                                   against IOC_FEED_KEYS, so a mirror can only serve what Blue Note Logic signed.
+ * Keys starting with "//" are comments. A file that cannot be read, is not that shape or holds any other key
+ * fetches nothing ("invalid"): a typo must not make the call the setting was written to stop.
+ * Returns { state: "default" | "off" | "url" | "invalid", url?, error? }. Never throws.
+ */
+export function readIocFeedSetting(allowlistPath) {
+  let raw;
+  try {
+    raw = readFileSync(iocFeedPaths(allowlistPath).setting, "utf8");
+  } catch (error) {
+    if (error?.code === "ENOENT") return { state: "default", url: IOC_FEED_URL };
+    return { state: "invalid", error: `cannot read it (${error?.message ?? error})` };
+  }
+  let s;
+  try {
+    s = JSON.parse(raw);
+  } catch {
+    return { state: "invalid", error: "it is not JSON" };
+  }
+  if (!s || typeof s !== "object" || Array.isArray(s)) return { state: "invalid", error: "it is not a JSON object" };
+  const other = Object.keys(s).filter((k) => k !== "feed" && k !== "url" && !k.startsWith("//"));
+  if (other.length) return { state: "invalid", error: `unknown key "${other[0].slice(0, 40)}" (only "feed" and "url")` };
+  if (Object.hasOwn(s, "url")) {
+    if (Object.hasOwn(s, "feed") && s.feed !== "on") return { state: "invalid", error: 'a "url" goes with "feed": "on" or no "feed"' };
+    if (typeof s.url !== "string" || !FEED_MIRROR_RE.test(s.url)) {
+      return { state: "invalid", error: "the url is not a plain https URL (no credentials, query or fragment)" };
+    }
+    return s.url === IOC_FEED_URL ? { state: "default", url: IOC_FEED_URL } : { state: "url", url: s.url };
+  }
+  if (s.feed === "off") return { state: "off" };
+  if (s.feed === "on") return { state: "default", url: IOC_FEED_URL };
+  return { state: "invalid", error: 'set "feed" to "on" or "off", or give a "url"' };
+}
+
+/** What iocFeedStatus says about fetching, from the setting. */
+function feedFetchFacts(setting) {
+  if (setting.state === "off") return { fetch: "off" };
+  if (setting.state === "invalid") return { fetch: "invalid", settingError: setting.error };
+  return { fetch: "on", url: setting.url };
 }
 
 /**
@@ -154,22 +213,24 @@ export function loadIocFeed(allowlistPath, keys = IOC_FEED_KEYS) {
 export function iocFeedStatus(allowlistPath, keys = IOC_FEED_KEYS, now = Date.now()) {
   if (!Object.keys(keys).length) return { state: "off" };
   const p = iocFeedPaths(allowlistPath);
+  // fetch: "on" (with its url), "off" or "invalid" (with settingError): the person's setting, beside the allowlist.
+  const fetching = feedFetchFacts(readIocFeedSetting(allowlistPath));
   let checked = {};
   try {
     checked = JSON.parse(readFileSync(p.checked, "utf8")) || {};
   } catch {
     /* never refreshed */
   }
-  if (!existsSync(p.feed)) return { state: "none", lastError: checked.lastError ?? null };
+  if (!existsSync(p.feed)) return { state: "none", lastError: checked.lastError ?? null, ...fetching };
   let v;
   try {
     v = verifyIocFeed(readFileSync(p.feed, "utf8"), keys);
   } catch (error) {
     v = { ok: false, error: error.message };
   }
-  if (!v.ok) return { state: "invalid", error: v.error };
+  if (!v.ok) return { state: "invalid", error: v.error, ...fetching };
   const ageDays = (now - Date.parse(v.issued)) / 86_400_000;
-  return { state: ageDays > 7 ? "stale" : "ok", seq: v.seq, issued: v.issued, domains: v.domains.length, lastError: checked.lastError ?? null };
+  return { state: ageDays > 7 ? "stale" : "ok", seq: v.seq, issued: v.issued, domains: v.domains.length, lastError: checked.lastError ?? null, ...fetching };
 }
 
 function readChecked(file) {
@@ -236,14 +297,28 @@ export async function refreshIocFeed({ allowlistPath, url = IOC_FEED_URL, keys =
 }
 
 /**
+ * The detached refresh: what the person's setting allows. Off or an unreadable setting fetches nothing and
+ * writes nothing (not even the refresh record); a mirror is fetched with every check refreshIocFeed makes.
+ */
+export async function refreshIocFeedFromSetting({ allowlistPath, ...rest }) {
+  const setting = readIocFeedSetting(allowlistPath);
+  if (setting.state === "off" || setting.state === "invalid") return { state: "skipped", setting: setting.state };
+  return refreshIocFeed({ allowlistPath, ...rest, url: setting.url });
+}
+
+/**
  * Start a detached refresh when one is due: last success over 24 h ago and last attempt over an hour ago.
  * The attempt is recorded BEFORE the spawn, so calls in the same minute start one refresh between them.
- * EGRESS_GUARD_NO_FEED_REFRESH=1 turns it off (test suites: no network from a test run). Never throws.
+ * EGRESS_GUARD_NO_FEED_REFRESH=1 turns it off (test suites: no network from a test run), and so does the
+ * person's setting ("setting-off", or "setting-invalid" for a file that cannot be read). Never throws.
  */
 export function maybeRefreshIocFeed(opts, { keys = IOC_FEED_KEYS, spawnImpl = spawn, now = Date.now(), env = process.env } = {}) {
   try {
     if (!Object.keys(keys).length) return "off";
     if (env.EGRESS_GUARD_NO_FEED_REFRESH === "1") return "disabled";
+    const setting = readIocFeedSetting(opts.allowlistPath);
+    if (setting.state === "off") return "setting-off";
+    if (setting.state === "invalid") return "setting-invalid";
     const p = iocFeedPaths(opts.allowlistPath);
     const c = readChecked(p.checked);
     const ago = (t) => now - (Date.parse(t) || 0);
@@ -535,6 +610,7 @@ const BUNDLE_MAX_BYTES = 1_000_000;
 const BUNDLE_MAX_ENTRIES = 5_000;
 const BUNDLE_REFRESH_MS = 15 * 60_000;
 const BUNDLE_RETRY_MS = 5 * 60_000;
+const BUNDLE_REVOKED_RETRY_MS = 24 * 3600_000; // a revoked machine asks again once a day, not every 5 minutes
 const BUNDLE_SKEW_MS = 10 * 60_000;
 const EVENTS_BATCH = 200;
 
@@ -686,7 +762,7 @@ export function trustBundleStatus(allowlistPath, { keys = TRUST_BUNDLE_KEYS, now
   try {
     text = readFileSync(trustPaths(allowlistPath).bundle, "utf8");
   } catch {
-    return { ...base, state: "none" };
+    return { ...base, state: checked.revoked ? "revoked" : "none", ...(checked.revoked ? { revoked: checked.revoked } : {}) };
   }
   const v = verifyTrustBundle(text, enrollment, { keys, now });
   if (!v.ok) return { ...base, state: "invalid", error: v.error };
@@ -779,8 +855,22 @@ export async function refreshTrustBundle({ allowlistPath, stateDir, keys = TRUST
       headers: { accept: "application/json", ...auth, ...(etag && existsSync(p.bundle) ? { "if-none-match": etag } : {}) },
     });
     if (res.status === 304) {
-      record({ lastAttempt: stamp, lastSuccess: stamp, lastError: null });
+      record({ lastAttempt: stamp, lastSuccess: stamp, lastError: null, revoked: null });
     } else if (!res.ok) {
+      // The company took this machine off its list (401 device_unknown) or lost the Trust Center (403
+      // feature_disabled): drop the list now instead of keeping it until it expires. Any other failure (an outage,
+      // a proxy, a body without that code) keeps the list, so a broken server cannot strip a company's trust.
+      const code = await revocationCode(res);
+      if (code) {
+        try {
+          unlinkSync(p.bundle);
+        } catch (error) {
+          if (error?.code !== "ENOENT") return fail(`could not remove the company list (${error.message})`);
+        }
+        const why = code === "device_unknown" ? "this machine was removed from the company list" : "the company no longer has the Trust Center";
+        record({ lastAttempt: stamp, lastError: `HTTP ${res.status}: ${why}`, revoked: code, etag: null });
+        return { state: "revoked", error: why };
+      }
       return fail(res.status === 401 || res.status === 403 ? `HTTP ${res.status}: this device was revoked or its token is no longer valid` : `HTTP ${res.status}`);
     } else {
       if (Number(res.headers?.get?.("content-length") || 0) > BUNDLE_MAX_BYTES) return fail("bundle too large");
@@ -797,7 +887,7 @@ export async function refreshTrustBundle({ allowlistPath, stateDir, keys = TRUST
         }
         state = "updated";
       }
-      record({ lastAttempt: stamp, lastSuccess: stamp, lastError: null, seq: v.seq, etag: res.headers?.get?.("etag") || null });
+      record({ lastAttempt: stamp, lastSuccess: stamp, lastError: null, revoked: null, seq: v.seq, etag: res.headers?.get?.("etag") || null });
     }
   } catch (error) {
     return fail(`fetch failed (${error?.message ?? error})`);
@@ -825,6 +915,23 @@ export async function refreshTrustBundle({ allowlistPath, stateDir, keys = TRUST
   return { state, sent };
 }
 
+/**
+ * The server's answer that ends this machine's company list: 401 with error "device_unknown" (revoked, or never
+ * enrolled) or 403 with error "feature_disabled" (the company lost the Trust Center). Null for anything else,
+ * including an unreadable or oversized body.
+ */
+async function revocationCode(res) {
+  const wanted = res.status === 401 ? "device_unknown" : res.status === 403 ? "feature_disabled" : null;
+  if (!wanted) return null;
+  try {
+    const text = await res.text();
+    if (typeof text !== "string" || text.length > 4096) return null;
+    return JSON.parse(text)?.error === wanted ? wanted : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Start a detached bundle refresh when one is due (15 min after the last success, 5 min after an attempt). */
 export function maybeRefreshTrustBundle(opts, { keys = TRUST_BUNDLE_KEYS, spawnImpl = spawn, now = Date.now(), env = process.env } = {}) {
   try {
@@ -835,6 +942,7 @@ export function maybeRefreshTrustBundle(opts, { keys = TRUST_BUNDLE_KEYS, spawnI
     const c = readChecked(p.checked);
     const ago = (t) => now - (Date.parse(t) || 0);
     if (ago(c.lastSuccess) < BUNDLE_REFRESH_MS) return "fresh";
+    if (c.revoked && ago(c.lastAttempt) < BUNDLE_REVOKED_RETRY_MS) return "revoked";
     if (ago(c.lastAttempt) < BUNDLE_RETRY_MS) return "waiting";
     writeAtomic(p.checked, `${JSON.stringify({ ...c, lastAttempt: new Date(now).toISOString() })}\n`);
     const args = [fileURLToPath(import.meta.url), "--refresh-trust", `--allowlist=${opts.allowlistPath}`, ...(opts.stateDir ? [`--state-dir=${opts.stateDir}`] : [])];
@@ -2436,17 +2544,18 @@ function analyzeGh(args, d) {
 }
 
 // The @bluenotelogic/harness installer (its program is bnl-harness). Besides a person's own editor it is
-// the one program that writes the egress allowlist (`init --egress-allowlist`) and, with the Trust Center,
-// the one that enrolls a machine in a company's trust list (`--company`, `egress trust`). The guard cannot
+// the one program that writes the egress allowlist (`init --egress-allowlist`) and the IOC feed setting
+// (`init --ioc-feed`) and, with the Trust Center, the one that enrolls a machine in a company's trust list
+// (`--company`, `egress trust`). The guard cannot
 // see the files a program writes, so it judges the command line: an agent may run the installer for
 // anything else, but never to widen where code may go. That is a person's job, in their own terminal.
 const HARNESS_BIN = "bnl-harness";
 const HARNESS_PACKAGE =
   /^(?:npm:)?@bluenotelogic\/harness(?:@\S*)?$|(?:^|[\\/])bluenotelogic-harness-[^\\/\s]*\.tgz$|^(?:github:|(?:git\+)?https?:\/\/(?:www\.)?github\.com\/)bluenotelogic\/harness(?:\.git)?(?:[#@]\S*)?$/i;
 const HARNESS_SCRIPT = /[\\/]@bluenotelogic[\\/]harness[\\/]|[\\/]bnlgit-harness[\\/]packages[\\/]cli[\\/]|(?:^|[\\/])bnl-harness(?:\.[cm]?js)?$/i;
-const HARNESS_TRUST_FLAG = /^--(?:egress-allowlist|company)(?:=|$)/i;
+const HARNESS_TRUST_FLAG = /^--(?:egress-allowlist|company|ioc-feed)(?:=|$)/i;
 const HARNESS_TRUST_REASON =
-  "the harness installer would add to the egress allowlist or enroll this machine in a company trust list, which decide where agents may send code; only a person runs that, in their own terminal";
+  "the harness installer would add to the egress allowlist, enroll this machine in a company trust list or set where the guard fetches its IOC feed, which decide where agents may send code and what this guard checks; only a person runs that, in their own terminal";
 // Package runners: npx-style programs, and the subcommands that make npm / pnpm / yarn one.
 const RUNNER_SUBCOMMAND = Object.freeze({ npm: /^(?:exec|x)$/i, pnpm: /^(?:dlx|exec)$/i, yarn: /^(?:dlx|exec)$/i });
 // Runner options that take a value (their value is not the package to run).
@@ -3330,7 +3439,7 @@ if (isMain()) {
   const opts = parseArgs(process.argv.slice(2));
   if (opts.refreshIoc) {
     // The detached refresh maybeRefreshIocFeed started: nobody reads its output.
-    await refreshIocFeed({ allowlistPath: opts.allowlistPath }).catch(() => {});
+    await refreshIocFeedFromSetting({ allowlistPath: opts.allowlistPath }).catch(() => {});
     process.exitCode = 0;
   } else if (opts.refreshTrust) {
     // The detached company-bundle refresh maybeRefreshTrustBundle started: nobody reads its output.

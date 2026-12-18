@@ -153,7 +153,7 @@ export async function enrolCompany(o: EnrolOptions): Promise<string | null> {
   if (current || existsSync(paths.device)) {
     return (
       `This machine is already enrolled${current ? ` in ${current.tenant.name || `company ${current.tenant.id}`}` : ""} (${paths.device}). ` +
-      "To enrol it again, revoke it on the Trust Center page (Devices), delete that file, and run this again."
+      "To enrol it again, run `bnl-harness egress leave`, ask an owner or admin to revoke it on the Trust Center page (Devices), and run this again with a new code."
     );
   }
   if (!term.interactive) {
@@ -186,8 +186,8 @@ export async function enrolCompany(o: EnrolOptions): Promise<string | null> {
   if (preview.deny?.length) log(`  It also blocks: ${preview.deny.join(", ")}`);
   log("  Your company's admins can change the list; changes arrive within 15 minutes. Your own allowlist still counts.");
   if (preview.report) {
-    log("  This machine will report daily counts of the hosts the egress guard asked about or refused, and which agent");
-    log("  asked. Never commands, file contents, paths or who was at the machine.");
+    log("  For each ask or refusal, this machine will report the time, which agent, what the guard decided and the host");
+    log("  names involved. Never commands, file contents, paths or who was at the machine. caveauAI keeps daily totals.");
   }
   if (o.dryRun) {
     log("  --dry-run: this machine was not enrolled and the code was not used.");
@@ -243,7 +243,15 @@ export function statusLines(allowlistPath: string, guard: TrustGuardApi): string
     case "ok":
       out.push(`  In force: ${s["entries"]} entries, ${s["deny"]} blocked; list ${s["seq"]}, expires ${s["expires"]}.`);
       if (Array.isArray(s["ignored"]) && s["ignored"].length) out.push(`  Left out by this guard's floor: ${s["ignored"].length}.`);
-      out.push(`  Reporting: ${s["report"] ? "daily counts of asks and refusals, no text" : "off"}.`);
+      out.push(`  Reporting: ${s["report"] ? "a record per ask or refusal (time, agent, decision, host names), never commands or text" : "off"}.`);
+      break;
+    case "revoked":
+      out.push(
+        s["revoked"] === "feature_disabled"
+          ? "  Not applied: your company no longer has the Trust Center, so the guard removed the list and asks as before."
+          : "  Not applied: an admin took this machine off the company list, so the guard removed it and asks as before."
+      );
+      out.push("  To stop checking, run `bnl-harness egress leave`.");
       break;
     case "off":
       out.push("  Not applied: this guard version has no Trust Center key pinned. Update the harness.");
@@ -258,6 +266,37 @@ export function statusLines(allowlistPath: string, guard: TrustGuardApi): string
   return out;
 }
 
+/**
+ * `egress leave`: stop following the company list on this machine. Removes the enrolment, the saved list and
+ * their bookkeeping files. It only removes trust, so agents may run it too; the machine then asks as before. The
+ * Trust Center still lists the machine until an owner or admin revokes it there. Returns the exit code.
+ */
+export function leaveCompany(allowlistPath: string, guard: TrustGuardApi, log: (l: string) => void = console.log): number {
+  const paths = guard.trustPaths(allowlistPath);
+  const enrollment = guard.readEnrollment(allowlistPath);
+  const files = [paths.device, paths.bundle, paths.checked, paths.cursor].filter((f) => existsSync(f));
+  if (!files.length) {
+    log("This machine is not enrolled in a company trust list; nothing to remove.");
+    return 0;
+  }
+  const failed: string[] = [];
+  for (const f of files) {
+    try {
+      rmSync(f, { force: true });
+    } catch (e) {
+      failed.push(`${f} (${(e as Error).message})`);
+    }
+  }
+  if (failed.length) {
+    log(`Could not remove: ${failed.join(", ")}. Delete them yourself; until then the guard may still apply the list.`);
+    return 1;
+  }
+  const who = enrollment ? `${enrollment.tenant.name || `company ${enrollment.tenant.id}`} (${enrollment.device})` : "the company";
+  log(`Left ${who}'s trust list: the guard asks as before, and your own allowlist still counts.`);
+  if (enrollment) log("Ask an owner or admin to revoke this machine on the Trust Center page (Devices) as well.");
+  return 0;
+}
+
 /** `egress sync`: fetch the list now. Returns the exit code. */
 export async function syncCompany(allowlistPath: string, stateDir: string, guard: TrustGuardApi, log: (l: string) => void = console.log): Promise<number> {
   if (!guard.readEnrollment(allowlistPath)) {
@@ -265,6 +304,10 @@ export async function syncCompany(allowlistPath: string, stateDir: string, guard
     return 1;
   }
   const r = await guard.refreshTrustBundle({ allowlistPath, stateDir });
+  if (r.state === "revoked") {
+    for (const l of statusLines(allowlistPath, guard)) log(l);
+    return 1;
+  }
   if (r.state === "failed") {
     log(`Could not fetch the company trust list: ${r.error ?? "unknown error"}`);
     return 1;
