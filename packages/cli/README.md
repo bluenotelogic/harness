@@ -440,6 +440,37 @@ has a ProofGit server; an agent without one reads `not configured`, which is not
 to run `list_bnlgit_repos`. Today's memory hooks do not read the manifest yet, and when its slug
 differs from theirs the doctor says so.
 
+## Self-hosted ProofMEM
+
+A self-hosted ProofMEM takes keys only by default (its MCP has no sign-in), so point the CLI at it
+and give it a key. Mint one on your console's Harness page (`https://<your server>/app/harness.php`,
+**Mint harness token**; it is shown once), then run, in the repository:
+
+```bash
+npx @bluenotelogic/harness init --url https://<your server> --token <harness key> --claude --codex --hooks
+```
+
+The CLI sees that the server takes keys only and mints each agent's key from yours:
+
+- Claude Code: the key goes to `~/.proofmem/mcp-token` (owner-only), and the repo's `.mcp.json`
+  reads it through a `headersHelper` line. The file holds no key and no per-user path, so it is
+  safe to commit; every developer who runs `init` gets their own key file.
+- Codex: the key goes to `~/.codex/.env` as `PROOFMEM_TOKEN`. `--hooks` adds the memory hooks with
+  a separate hook key in `~/.proofmem/hook-token`; approve the hooks once in Codex (`/hooks`).
+- GitHub Copilot and Google Antigravity are not set up on a key-only server yet.
+
+Without `--token`, `init` says the server offers no sign-in, points you to the Harness page and
+writes nothing. To check an install, without printing a key:
+
+```bash
+npx @bluenotelogic/harness doctor --claude --codex --live
+```
+
+For a self-hosted ProofGit, add `--proofgit --proofgit-url https://<your git host>`; each agent
+signs in to it on first use. On a machine without a browser, Codex's ProofGit sign-in needs the
+callback forwarded from your own machine: `ssh -N -L 47199:127.0.0.1:47199 <box>`, then on the box
+`codex -c mcp_oauth_callback_port=47199 mcp login proofgit-fleet`.
+
 ## CI
 
 A CI runner has no browser and nobody there to sign in, so it needs a real credential. Pass
@@ -656,6 +687,35 @@ destinations are only counted. To add the suggested lines, run the same command 
 your own terminal: it shows them and adds them only after you type `yes`, and like
 `--egress-allowlist` it only adds. The guard refuses `--apply` from every agent.
 
+**A company trust list (caveauAI Trust Center).** On caveauAI Professional and up, a company's owners
+and admins keep one list of the places their agents may send data to and the sources they may trust
+to read, on the Trust Center page. To have this machine follow it, an owner or admin makes a
+one-time code there (Devices; it works once, for 15 minutes), and you run, in your own terminal:
+
+```bash
+npx @bluenotelogic/harness@latest init --egress-guard --company <code>
+```
+
+It first checks the code without using it up and shows the company, what its list trusts and
+blocks, and what the machine will report: daily counts of the hosts the guard asked about or
+refused, and which agent asked, never commands, file contents, paths or who was at the machine.
+Only when you type `yes` does it enrol the machine. It writes `company-device.json` (the machine's
+enrolment and its token, readable only by you) and `trust-bundle.json` (the signed list) next to
+the allowlist. The guard applies the list only when its Ed25519 signature checks out against a key
+built into the guard and it names this company and machine, and fetches changes every 15 minutes.
+Your own allowlist keeps working beside it, and a campaign domain stays refused whatever a list
+says. The guard refuses `--company` from every agent, and it never sends `company-device.json`
+anywhere. `--dry-run` shows the same preview without enrolling.
+
+```bash
+npx @bluenotelogic/harness egress status   # enrolled? which list is in force, when it was fetched
+npx @bluenotelogic/harness egress sync     # fetch the list now
+```
+
+To leave, an owner or admin revokes the machine on the Trust Center page; the guard stops
+getting the list, and the saved one stops counting when it expires (at most 7 days). A machine
+already enrolled is not enrolled again: revoke it, delete `company-device.json`, then enrol it.
+
 **New campaign domains, daily.** About once a day the guard fetches
 `https://proofmem.com/security/ioc-feed.json` in the background and keeps the last good copy next to
 the allowlist (`ioc-feed.json`). It uses a feed only when its Ed25519 signature checks out against
@@ -686,7 +746,7 @@ server enforces each token's scopes, and no ProofMEM token can read the vault.
 | Flag | Effect |
 |---|---|
 | `--dry-run` | Show every file that would change and write nothing. Mints no long-lived token, but signing in still creates one short-lived (1 h) session key on the server; the sign-in's refresh grant is revoked at once (see below) |
-| `--url <base>` | Point at a self-hosted deployment (default `https://proofmem.com`) |
+| `--url <base>` | Point at a self-hosted ProofMEM (default `https://proofmem.com`); see [Self-hosted ProofMEM](#self-hosted-proofmem) |
 | `--dir <path>` | Repo to configure (default: the current directory; to write its `.mcp.json` without `--dir`, it must be inside a git repository and not your home folder) |
 | `--device` | Device-code login for headless boxes and SSH sessions |
 | `--token <token>` | Use an existing token instead of logging in |
@@ -702,6 +762,8 @@ server enforces each token's scopes, and no ProofMEM token can read the vault.
 | `--verify-gate` | Antigravity: run the open project's build/test/lint when the agent stops (off by default) |
 | `--egress-allowlist` | `init`: add this repository's remotes (`host/owner`) to the egress guard's allowlist, `~/.claude/security/egress-allowlist.json`. It only adds entries, and only after you type `yes` in a terminal; without the flag, `init` says what it would add. See [Egress guard](#egress-guard) |
 | `egress review` | What the egress guard asked about or refused on this machine, ranked, with the allowlist lines that would let it through. Local and read-only; `--days <n>` (default 30), `--json`. `--apply` adds the lines after you type `yes` in a terminal. See [Egress guard](#egress-guard) |
+| `--company <code>` | `init --egress-guard`: enrol this machine in your company's trust list (caveauAI Trust Center) with a one-time code from the Trust Center page, after you read what it trusts and reports and type `yes` in a terminal. See [Egress guard](#egress-guard) |
+| `egress status`, `egress sync` | Whether this machine is enrolled in a company trust list and what is in force; fetch the list now |
 | `--egress-guard` | `init`: install the egress guard in Claude Code, at user level (alone, with `--git-backstop` and `--egress-allowlist`, it needs no account and no sign-in), as the local plugin `proofmem-guard@proofmem-local` in `~/.proofmem/claude-plugins`, registered and enabled through `claude plugin`. Left out when Claude Code's `settings.json` already runs an egress guard. See [Egress guard](#egress-guard) |
 | `--git-backstop` | `init`: (alone, or with `--egress-guard`, it needs no account and no sign-in) check every git push on the machine, from any tool or terminal: a pre-push hook in `~/.proofmem/git-backstop/hooks`, set as git's global `core.hooksPath`, with pass-through hooks that keep each repository's own hooks running. Refused when the global `core.hooksPath` is already something else. See [Egress guard](#egress-guard) |
 | `--harness-home <dir>` | Materialize hosted model routing into `<dir>/state/routing/` |

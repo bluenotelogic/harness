@@ -169,6 +169,7 @@ import { iocFeedReport } from "./iocfeed.js";
 import { firstLinkInRepo, repoLinkRefusal, samePath } from "./repopaths.js";
 import { confirmAllowlistAddition } from "./terminal.js";
 import { runReview } from "./review.js";
+import { enrolCompany, statusLines, syncCompany, type TrustGuardApi } from "./company.js";
 import {
   DEFAULT_PROOFGIT_URL,
   foldChanges,
@@ -282,6 +283,8 @@ interface Options {
   egressAllowlist: boolean;
   /** init: install the egress guard in Claude Code, as a local plugin (claudeguard.ts). */
   egressGuard: boolean;
+  /** init: enrol this machine in a company trust list with this one-time code (company.ts). */
+  company: string | null;
   /** init: the global git pre-push backstop through core.hooksPath (backstop.ts). */
   gitBackstop: boolean;
   /** egress review: how many days of guard logs to read (1-365). */
@@ -406,6 +409,7 @@ function parseArgs(argv: string[]): { command: string; opts: Options } {
     live: false,
     egressAllowlist: false,
     egressGuard: false,
+    company: null,
     gitBackstop: false,
     days: null,
     apply: false,
@@ -463,6 +467,7 @@ function parseArgs(argv: string[]): { command: string; opts: Options } {
       case "--live": opts.live = true; break;
       case "--egress-allowlist": opts.egressAllowlist = true; break;
       case "--egress-guard": opts.egressGuard = true; break;
+      case "--company": opts.company = next(); break;
       case "--git-backstop": opts.gitBackstop = true; break;
       case "--days": opts.days = parseDays(next()); break;
       case "--apply": opts.apply = true; break;
@@ -486,6 +491,7 @@ bnl-harness — configure this machine for ProofMEM
   npx @bluenotelogic/harness doctor --repo [--dir <path>]
   npx @bluenotelogic/harness skills render --variant <proofmem|operator|neutral> --out <dir>
   npx @bluenotelogic/harness egress review [--days <n>] [--json] [--apply]
+  npx @bluenotelogic/harness egress status | egress sync
 
   init and proofgit configure Claude Code (this repo's .mcp.json) when you name no agent. --codex,
   --copilot and (for init) --antigravity alone write only user-level files and need no repository;
@@ -562,6 +568,13 @@ Options
                         guard logs; sends nothing. --days <n> (default 30), --json. --apply adds the
                         suggested lines after you read them and type "yes" in your own terminal;
                         it only adds. Never suggested: campaign domains, paste/tunnel services
+  --company <code>      init --egress-guard: enrol this machine in your company's trust list (caveauAI
+                        Trust Center), with a one-time code an owner or admin makes on the Trust Center
+                        page. Shows the company, what its list trusts and blocks, and what the machine
+                        reports (daily counts, no text), then asks you to type "yes" in your own
+                        terminal; the code is spent only then. --dry-run shows the same without enrolling
+  egress status         Whether this machine is enrolled in a company trust list, and what is in force
+  egress sync           Fetch the company trust list now (the guard also does it every 15 minutes)
   --proofgit            init: also write the tokenless ProofGit server (what \`proofgit\` writes).
                         doctor: check it; --codex/--copilot then say which agents must have it
   --proofgit-url <base> ProofGit to sign in to (default ${DEFAULT_PROOFGIT_URL})
@@ -618,6 +631,9 @@ async function main(): Promise<void> {
   if (opts.egressAllowlist && command !== "init") {
     fail("--egress-allowlist is for `init`: it adds the repository's remotes to the egress allowlist.");
   }
+  if (opts.company !== null && (command !== "init" || !opts.egressGuard)) {
+    fail("--company is for `init --egress-guard`: it enrols this machine in your company's trust list, which the egress guard applies.");
+  }
   if (opts.egressGuard && command !== "init") {
     fail("--egress-guard is for `init`: it installs the egress guard in Claude Code. `doctor` checks it once it is there.");
   }
@@ -638,7 +654,17 @@ async function main(): Promise<void> {
   if (command === "proofgit") { runProofgit(opts); return; }
   if (command === "connect") { runConnect(opts); return; }
   if (command === "egress") {
-    if (opts.subcommand !== "review") fail(`unknown egress command: ${opts.subcommand ?? "(none)"}\nRun \`bnl-harness egress review\`.`);
+    if (opts.subcommand === "status" || opts.subcommand === "sync") {
+      if (opts.days !== null || opts.apply || opts.json) fail("--days, --json and --apply are for `egress review`.");
+      const trust = (await loadGuard()) as unknown as TrustGuardApi;
+      if (opts.subcommand === "status") {
+        for (const line of statusLines(egressAllowlistPath(), trust)) console.log(line);
+        return;
+      }
+      process.exitCode = await syncCompany(egressAllowlistPath(), join(homedir(), ".claude", "state"), trust);
+      return;
+    }
+    if (opts.subcommand !== "review") fail(`unknown egress command: ${opts.subcommand ?? "(none)"}\nRun \`bnl-harness egress review\`, \`egress status\` or \`egress sync\`.`);
     const { code } = await runReview({ days: opts.days ?? 30, apply: opts.apply, json: opts.json }, await loadGuard());
     process.exitCode = code;
     return;
@@ -727,6 +753,18 @@ async function main(): Promise<void> {
         if (refusal) fail(refusal);
       }
     }
+  }
+
+  // A company trust list: a person confirms it in a terminal before the one-time code is spent (company.ts).
+  if (opts.company !== null) {
+    const refusal = await enrolCompany({
+      code: opts.company,
+      allowlistPath: egressAllowlistPath(),
+      guard: (await loadGuard()) as unknown as TrustGuardApi,
+      agents: ["claude", ...(opts.codex ? ["codex"] : []), ...(opts.copilot ? ["copilot"] : []), ...(opts.antigravity ? ["antigravity"] : [])],
+      dryRun: opts.dryRun,
+    });
+    if (refusal) fail(refusal);
   }
 
   // The egress guard (Claude Code) and the git backstop need nothing from ProofMEM: no sign-in, no account.

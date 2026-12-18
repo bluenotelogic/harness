@@ -29,9 +29,12 @@
 //                                    that the result is untrusted, naming the tool and host only.
 //   --check-push <name> <url>        the global git pre-push backstop: exit 0 allowed, 1 refused.
 //   --refresh-ioc                    fetch, verify and save the signed IOC feed (started detached, see below).
+//   --refresh-trust                  fetch, verify and save the company trust bundle and send event counts
+//                                    (enrolled machines only; started detached, see "Company trust bundle").
 //
 // Files: the allowlist ~/.claude/security/egress-allowlist.json (a person edits it, agents cannot), the
-// signed IOC feed beside it (ioc-feed.json + ioc-feed.checked.json), taint
+// signed IOC feed beside it (ioc-feed.json + ioc-feed.checked.json), on an enrolled machine the company files
+// beside it too (company-device.json, trust-bundle.json, trust-bundle.checked.json, trust-events.cursor.json), taint
 // ~/.claude/state/taint/<session>.json, events ~/.claude/state/shield/events.jsonl. Every caller passes
 // --allowlist= and --state-dir= explicitly: no path comes from an environment variable, because
 // `HOME=/tmp/x git push` could otherwise choose its own allowlist.
@@ -291,18 +294,20 @@ const NO_TRUSTED = Object.freeze({ hosts: Object.freeze([]), mcpServers: Object.
  * Read the allowlist. A missing or broken file gives an EMPTY allowlist: every remote destination is refused.
  * With { missing: "ioc-only" } a file that does not exist (ENOENT, nothing else) gives IOC-only mode instead.
  */
-export function loadAllowlist(file, { missing = "refuse", feedKeys = IOC_FEED_KEYS } = {}) {
+export function loadAllowlist(file, { missing = "refuse", feedKeys = IOC_FEED_KEYS, trustKeys = TRUST_BUNDLE_KEYS, now = Date.now() } = {}) {
   // The signed feed only adds campaign domains, in every mode (loadIocFeed is null without a pinned key).
   const feed = loadIocFeed(file, feedKeys)?.domains ?? [];
   const withFeed = (ioc) => (feed.length ? [...new Set([...ioc, ...feed])] : ioc);
+  // An enrolled machine's verified company bundle adds its entries in every mode (null when not enrolled).
+  const bundle = loadTrustBundle(file, { keys: trustKeys, now });
   try {
     const allow = normalizeAllowlist(JSON.parse(readFileSync(file, "utf8")), file);
-    return { ...allow, ioc: withFeed(allow.ioc), mode: "allowlist" };
+    return applyCompanyTrust({ ...allow, ioc: withFeed(allow.ioc), mode: "allowlist" }, bundle);
   } catch (error) {
     if (missing === "ioc-only" && error?.code === "ENOENT") {
-      return { ok: true, mode: "ioc-only", file, git: [], hosts: [], ioc: withFeed([...IOC_DOMAINS]), trusted: NO_TRUSTED };
+      return applyCompanyTrust({ ok: true, mode: "ioc-only", file, git: [], hosts: [], ioc: withFeed([...IOC_DOMAINS]), trusted: NO_TRUSTED }, bundle);
     }
-    return { ok: false, mode: "allowlist", file, error: `cannot read ${file}: ${error.message}`, git: [], hosts: [], ioc: withFeed([...IOC_DOMAINS]), trusted: NO_TRUSTED };
+    return applyCompanyTrust({ ok: false, mode: "allowlist", file, error: `cannot read ${file}: ${error.message}`, git: [], hosts: [], ioc: withFeed([...IOC_DOMAINS]), trusted: NO_TRUSTED }, bundle);
   }
 }
 
@@ -356,6 +361,490 @@ export function hostAllowed(host, allow) {
     if (e.includes("/") && ipInCidr(h, e)) return true;
   }
   return allow.git.some((g) => g.host === h && g.owner === "*");
+}
+
+// ---------------------------------------------------------------------------------------------
+// Never-trust floor (company trust lists, Trust Center plan 2026-12-15)
+//
+// A company trust list (caveauAI, delivered as a signed bundle from Phase 3) can switch prompts off for hosts a
+// company's admins chose. These rules cap what any such list can do, so a compromised server or admin account
+// cannot open a door to a place anyone can read. This guard is the source of truth: security/never-trust.json is
+// generated from it (scripts/export-never-trust.mjs) and vendored into ai-portal, which validates entries with
+// the same rules and the same cases. The personal allowlist file is not filtered by it.
+// ---------------------------------------------------------------------------------------------
+
+export const NEVER_TRUST_FORMAT = "egress-never-trust/1";
+
+/** Hosts where anyone can read what is sent (paste, file drop, tunnel, request capture): never trusted at all. */
+export const NEVER_TRUST_HOSTS = Object.freeze([
+  "webhook.site", "requestbin.com", "requestbin.net", "requestcatcher.com", "pipedream.net", "beeceptor.com",
+  "hookbin.com", "postb.in", "ptsv2.com", "ptsv3.com", "mockbin.org", "smee.io",
+  "ngrok.io", "ngrok.app", "ngrok-free.app", "ngrok.dev", "ngrok-free.dev", "trycloudflare.com", "loca.lt",
+  "localtunnel.me", "serveo.net", "localhost.run", "telebit.cloud", "pagekite.me", "bore.pub",
+  "pastebin.com", "paste.ee", "hastebin.com", "dpaste.com", "dpaste.org", "ix.io", "termbin.com", "0x0.st",
+  "paste.rs", "rentry.co", "controlc.com", "privatebin.net", "ghostbin.co",
+  "transfer.sh", "file.io", "temp.sh", "bashupload.com", "catbox.moe", "litterbox.catbox.moe", "gofile.io",
+  "anonfiles.com", "oshi.at", "tmpfiles.org", "wetransfer.com", "filebin.net", "uguu.se",
+  "interact.sh", "oast.fun", "oast.me", "oast.pro", "oast.live", "oast.site", "oast.online",
+  "burpcollaborator.net", "canarytokens.com", "canarytokens.org", "dnslog.cn", "requestrepo.com",
+]);
+
+/**
+ * Hosts that serve content anyone can publish (code hosts, package registries, wikis, mail and file APIs).
+ * Never a trusted source; a destination only as a git host/owner entry, never as a whole host.
+ */
+export const NEVER_TRUST_USER_CONTENT = Object.freeze([
+  "github.com", "api.github.com", "raw.githubusercontent.com", "gist.github.com", "gist.githubusercontent.com",
+  "objects.githubusercontent.com", "codeload.github.com", "uploads.github.com", "gitlab.com", "bitbucket.org",
+  "codeberg.org", "sourceforge.net",
+  "registry.npmjs.org", "npmjs.com", "www.npmjs.com", "pypi.org", "files.pythonhosted.org", "crates.io",
+  "rubygems.org", "packagist.org", "hub.docker.com", "registry-1.docker.io", "huggingface.co",
+  "wikipedia.org", "stackoverflow.com", "stackexchange.com", "reddit.com", "medium.com", "x.com", "twitter.com",
+  "youtube.com", "discord.com", "cdn.discordapp.com",
+  "docs.google.com", "drive.google.com", "dropbox.com", "dl.dropboxusercontent.com",
+  "graph.microsoft.com", "outlook.office.com", "outlook.office365.com", "onedrive.live.com", "1drv.ms",
+]);
+
+/** Suffixes where every name below belongs to someone else: "*.<suffix>" is too wide to trust. */
+export const NEVER_TRUST_SHARED_SUFFIXES = Object.freeze([
+  "github.io", "gitlab.io", "pages.dev", "workers.dev", "vercel.app", "netlify.app", "herokuapp.com",
+  "azurewebsites.net", "blob.core.windows.net", "web.core.windows.net", "cloudapp.azure.com", "azureedge.net",
+  "cloudfront.net", "amazonaws.com", "s3.amazonaws.com", "compute.amazonaws.com",
+  "appspot.com", "web.app", "firebaseapp.com", "glitch.me", "onrender.com", "fly.dev", "replit.dev", "repl.co",
+  "sharepoint.com", "notion.site", "substack.com", "blogspot.com", "wordpress.com",
+  "co.uk", "org.uk", "ac.uk", "gov.uk", "com.au", "net.au", "org.au", "co.nz", "co.jp", "co.za", "com.br",
+  "com.cn", "com.mx", "co.in", "co.kr", "com.tr", "com.sg", "com.hk",
+]);
+
+/** Address ranges a company can trust whole; a public range may be at most a /24. */
+export const NEVER_TRUST_PRIVATE_CIDRS = Object.freeze(["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10"]);
+const PUBLIC_CIDR_MIN_BITS = 24;
+
+function underAny(host, list) {
+  return list.some((e) => host === e || host.endsWith(`.${e}`));
+}
+
+/** Whether "*.base" matches some host on the list, or a host on the list covers it. */
+function wildcardCovers(base, list) {
+  return list.some((e) => e === base || e.endsWith(`.${base}`) || base.endsWith(`.${e}`));
+}
+
+const HOST_RX = /^(?:\*\.)?(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+const LABEL_RX = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+const CIDR_RX = /^(\d{1,3}(?:\.\d{1,3}){3})\/(\d{1,2})$/;
+const OWNER_RX = /^(?:\*|[a-z0-9](?:[a-z0-9_.-]{0,98}[a-z0-9_])?)$/;
+
+/**
+ * Why a company trust entry may not be used, or null when it may.
+ * entry: { kind: "host" | "git", pattern, as_destination, as_source }. A deny entry (blocking) is always allowed.
+ * Returns { code, text }. Codes: bad_pattern, nothing_trusted, never_trust_host, wildcard_too_wide,
+ * public_cidr_too_wide, user_content_source, user_content_whole_host, git_needs_owner, git_not_a_source.
+ */
+export function trustEntryProblem(entry) {
+  const kind = entry?.kind === "git" ? "git" : entry?.kind === "host" ? "host" : "";
+  const pattern = String(entry?.pattern ?? "").trim().toLowerCase().replace(/\.$/, "");
+  const dest = entry?.as_destination === true;
+  const src = entry?.as_source === true;
+  const no = (code, text) => ({ code, text });
+  if (!kind || !pattern) return no("bad_pattern", "an entry needs a kind (host or git) and a pattern");
+  if (!dest && !src) return no("nothing_trusted", "the entry trusts nothing: switch on receive data, trusted to read, or both");
+
+  if (kind === "git") {
+    const m = pattern.match(/^([^/\s]+)\/([^/\s]+)$/);
+    if (!m || !HOST_RX.test(m[1]) || m[1].startsWith("*.") || !OWNER_RX.test(m[2])) {
+      return no("bad_pattern", "a git entry is host/owner, for example git.example.com/team or git.example.com/*");
+    }
+    if (src) return no("git_not_a_source", "git entries can receive pushes; reading code is trusted per source host, not per git owner");
+    if (underAny(m[1], NEVER_TRUST_HOSTS)) return no("never_trust_host", `${m[1]} lets anyone read what is sent there`);
+    if (m[2] === "*" && underAny(m[1], NEVER_TRUST_USER_CONTENT)) {
+      return no("git_needs_owner", `anyone can own a repository on ${m[1]}: name the owner, for example ${m[1]}/your-org`);
+    }
+    return null;
+  }
+
+  const cidr = pattern.match(CIDR_RX);
+  if (cidr) {
+    const bits = Number(cidr[2]);
+    if (bits > 32 || ipv4ToInt(cidr[1]) === null) return no("bad_pattern", "not an IPv4 range");
+    if (src) return no("user_content_source", "an address range cannot be a trusted source: name the host");
+    const inPrivate = NEVER_TRUST_PRIVATE_CIDRS.some((p) => bits >= Number(p.split("/")[1]) && ipInCidr(cidr[1], p));
+    if (!inPrivate && bits < PUBLIC_CIDR_MIN_BITS) return no("public_cidr_too_wide", `a public range may be at most a /${PUBLIC_CIDR_MIN_BITS}`);
+    return null;
+  }
+  if (ipv4ToInt(pattern) !== null) {
+    return src ? no("user_content_source", "an address cannot be a trusted source: name the host") : null;
+  }
+  const wild = pattern.startsWith("*.");
+  const base = wild ? pattern.slice(2) : pattern;
+  if (!(HOST_RX.test(pattern) || (wild && LABEL_RX.test(base)))) {
+    return no("bad_pattern", "a host entry is a name (api.example.com), a wildcard (*.example.com) or an IPv4 range");
+  }
+  if (wild && (!base.includes(".") || NEVER_TRUST_SHARED_SUFFIXES.includes(base))) {
+    return no("wildcard_too_wide", `every name under ${base} belongs to someone else: name the hosts`);
+  }
+  if (underAny(base, NEVER_TRUST_HOSTS) || (wild && wildcardCovers(base, NEVER_TRUST_HOSTS))) {
+    return no("never_trust_host", `${pattern} lets anyone read what is sent there`);
+  }
+  const userContent = underAny(base, NEVER_TRUST_USER_CONTENT) || (wild && wildcardCovers(base, NEVER_TRUST_USER_CONTENT));
+  if (userContent && src) return no("user_content_source", `anyone can publish on ${pattern}, so reading it cannot be trusted`);
+  if (userContent && dest) return no("user_content_whole_host", `anyone can own a place on ${pattern}: use a git host/owner entry instead`);
+  return null;
+}
+
+/** The never-trust floor as data, for security/never-trust.json (cases are filled in by the export script). */
+export function neverTrustData() {
+  return {
+    format: NEVER_TRUST_FORMAT,
+    hosts: [...NEVER_TRUST_HOSTS],
+    user_content: [...NEVER_TRUST_USER_CONTENT],
+    shared_suffixes: [...NEVER_TRUST_SHARED_SUFFIXES],
+    private_cidrs: [...NEVER_TRUST_PRIVATE_CIDRS],
+    public_cidr_min_bits: PUBLIC_CIDR_MIN_BITS,
+  };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Company trust bundle (Trust Center Phase 3)
+//
+// A person enrols this machine in their company's caveauAI Trust Center (`harness init --egress-guard --company
+// <code>`, typed confirmation on a terminal; the guard refuses that command from every agent). Enrolment leaves
+// company-device.json beside the allowlist. The guard then keeps a signed bundle of the company's list there
+// (trust-bundle.json) and refreshes it detached, at most every 15 minutes. The bundle counts only when its
+// signature verifies against a key pinned below, it names this machine's company and device, and it has not
+// expired; otherwise the company entries are dropped and the guard asks again, as before. Every entry passes the
+// never-trust floor (trustEntryProblem); one that fails is ignored and reported by `harness doctor`.
+//
+// What an entry does: as_destination adds it to the hosts / git owners that may receive data; as_source lets a
+// read from it that scanned CLEAN leave the session untainted (a suspect or malicious read taints as before);
+// deny entries are refused like campaign domains. The personal allowlist still applies on top.
+// ---------------------------------------------------------------------------------------------
+
+export const TRUST_BUNDLE_FORMAT = "caveauai-trust-bundle/1";
+export const TRUST_DEVICE_FORMAT = "caveauai-trust-device/1";
+/**
+ * key_id -> Ed25519 public key (raw 32 bytes, base64). The private key lives only on chloe
+ * (/etc/bnl/secrets/egress_trust_signing_key), where ai-portal's lib/security/TrustBundle.php signs. The key id
+ * is "caveauai-trust-" plus the first 16 hex digits of the SHA-256 of the raw public key. Empty: no company list
+ * is ever applied. A new signing key needs a new entry here first (keep the old one until bundles expire).
+ */
+export const TRUST_BUNDLE_KEYS = Object.freeze({
+  // Made on chloe 2026-12-17 (scripts/trust_bundle_keygen.php), escrowed offline by Dave.
+  "caveauai-trust-0897ba566f1ed460": "wHE2FAdS6nZx7F8E6rHmVUe2vQMOGmlSGT9ug+oPAPs=",
+});
+const BUNDLE_MAX_BYTES = 1_000_000;
+const BUNDLE_MAX_ENTRIES = 5_000;
+const BUNDLE_REFRESH_MS = 15 * 60_000;
+const BUNDLE_RETRY_MS = 5 * 60_000;
+const BUNDLE_SKEW_MS = 10 * 60_000;
+const EVENTS_BATCH = 200;
+
+/** Where the enrolment, the bundle, its refresh record and the event-upload cursor live: beside the allowlist. */
+export function trustPaths(allowlistPath) {
+  const dir = path.dirname(allowlistPath);
+  return {
+    device: path.join(dir, "company-device.json"),
+    bundle: path.join(dir, "trust-bundle.json"),
+    checked: path.join(dir, "trust-bundle.checked.json"),
+    cursor: path.join(dir, "trust-events.cursor.json"),
+  };
+}
+
+/** This machine's enrolment, or null. Only an https base and a well-formed token count. Never throws. */
+export function readEnrollment(allowlistPath) {
+  try {
+    const e = JSON.parse(readFileSync(trustPaths(allowlistPath).device, "utf8"));
+    const base = String(e?.base || "").replace(/\/+$/, "");
+    if (e?.format !== TRUST_DEVICE_FORMAT || !/^https:\/\/[a-z0-9.-]+(?::\d+)?$/i.test(base)) return null;
+    if (!Number.isSafeInteger(e?.tenant?.id) || e.tenant.id <= 0) return null;
+    if (typeof e?.device !== "string" || !/^[A-Za-z0-9_-]{8,64}$/.test(e.device)) return null;
+    if (typeof e?.token !== "string" || !/^[A-Za-z0-9_-]{20,200}$/.test(e.token)) return null;
+    return { base, tenant: { id: e.tenant.id, name: String(e.tenant.name || "").slice(0, 200) }, device: e.device, token: e.token };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Verify one bundle for this enrolment. Returns { ok: true, keyId, seq, issued, expires, tenant, entries, deny,
+ * report, ignored } or { ok: false, error }. Strict on the envelope; an entry the floor refuses is left out and
+ * listed in `ignored` (the rest of the bundle still counts).
+ */
+export function verifyTrustBundle(text, enrollment, { keys = TRUST_BUNDLE_KEYS, now = Date.now() } = {}) {
+  try {
+    if (!enrollment) return { ok: false, error: "this machine is not enrolled" };
+    if (typeof text !== "string" || text.length > BUNDLE_MAX_BYTES) return { ok: false, error: "bundle is missing or too large" };
+    const env = JSON.parse(text);
+    if (env?.format !== TRUST_BUNDLE_FORMAT) return { ok: false, error: `not a ${TRUST_BUNDLE_FORMAT} document` };
+    const raw = Object.hasOwn(keys, String(env.key_id)) ? keys[String(env.key_id)] : null;
+    if (!raw) return { ok: false, error: `unknown signing key "${String(env.key_id).slice(0, 60)}"` };
+    if (typeof env.payload !== "string" || typeof env.signature !== "string") return { ok: false, error: "payload or signature missing" };
+    const key = createPublicKey({ key: Buffer.concat([ED25519_SPKI_PREFIX, Buffer.from(raw, "base64")]), format: "der", type: "spki" });
+    const payload = Buffer.from(env.payload, "base64");
+    if (!cryptoVerify(null, payload, key, Buffer.from(env.signature, "base64"))) return { ok: false, error: "bad signature" };
+    const p = JSON.parse(payload.toString("utf8"));
+    if (p?.tenant?.id !== enrollment.tenant.id) return { ok: false, error: "the bundle is for another company" };
+    if (p?.device !== enrollment.device) return { ok: false, error: "the bundle is for another device" };
+    if (!Number.isSafeInteger(p?.seq) || p.seq <= 0) return { ok: false, error: "no valid sequence number" };
+    const issued = Date.parse(p?.issued);
+    const expires = Date.parse(p?.expires);
+    if (Number.isNaN(issued) || Number.isNaN(expires)) return { ok: false, error: "no valid issue or expiry date" };
+    if (issued - BUNDLE_SKEW_MS > now) return { ok: false, error: "the bundle is dated in the future" };
+    if (expires <= now) return { ok: false, error: "the bundle has expired" };
+    if (!Array.isArray(p?.entries) || p.entries.length > BUNDLE_MAX_ENTRIES) return { ok: false, error: "no valid entry list" };
+    if (!Array.isArray(p?.deny) || p.deny.length > BUNDLE_MAX_ENTRIES) return { ok: false, error: "no valid deny list" };
+    const entries = [];
+    const ignored = [];
+    for (const e of p.entries) {
+      const entry = { kind: e?.kind, pattern: String(e?.pattern ?? "").trim().toLowerCase().replace(/\.$/, ""), as_destination: e?.as_destination === true, as_source: e?.as_source === true };
+      const problem = trustEntryProblem(entry);
+      if (problem) ignored.push({ pattern: entry.pattern.slice(0, 200), code: problem.code });
+      else entries.push(entry);
+    }
+    const deny = [];
+    for (const d of p.deny) {
+      const v = typeof d === "string" ? d.trim().toLowerCase().replace(/\.$/, "") : "";
+      if (DOMAIN_RE.test(v)) deny.push(v);
+      else ignored.push({ pattern: String(d).slice(0, 200), code: "bad_pattern" });
+    }
+    return {
+      ok: true,
+      keyId: String(env.key_id),
+      seq: p.seq,
+      issued: p.issued,
+      expires: p.expires,
+      tenant: { id: enrollment.tenant.id, name: String(p.tenant.name || enrollment.tenant.name || "").slice(0, 200) },
+      entries,
+      deny: [...new Set(deny)],
+      report: p.report === true,
+      ignored,
+    };
+  } catch (error) {
+    return { ok: false, error: `unreadable bundle (${error.message})` };
+  }
+}
+
+/** The saved bundle, verified for this machine's enrolment; null when there is none or it does not count. */
+export function loadTrustBundle(allowlistPath, { keys = TRUST_BUNDLE_KEYS, now = Date.now() } = {}) {
+  if (!Object.keys(keys).length || !allowlistPath) return null;
+  const enrollment = readEnrollment(allowlistPath);
+  if (!enrollment) return null;
+  try {
+    const v = verifyTrustBundle(readFileSync(trustPaths(allowlistPath).bundle, "utf8"), enrollment, { keys, now });
+    return v.ok ? v : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Fold a verified bundle into an allowlist: destinations, sources and deny entries. The input is not changed. */
+export function applyCompanyTrust(allow, bundle) {
+  if (!bundle) return allow;
+  const hosts = [];
+  const git = [];
+  const sources = [];
+  for (const e of bundle.entries) {
+    if (e.kind === "git") {
+      const [host, owner] = e.pattern.split("/");
+      if (e.as_destination) git.push({ host, owner });
+    } else {
+      if (e.as_destination) hosts.push(e.pattern);
+      if (e.as_source) sources.push(e.pattern);
+    }
+  }
+  return {
+    ...allow,
+    hosts: [...new Set([...allow.hosts, ...hosts])],
+    git: [...allow.git, ...git],
+    ioc: [...new Set([...allow.ioc, ...bundle.deny])],
+    companySources: [...new Set(sources)],
+    company: { tenant: bundle.tenant, seq: bundle.seq, issued: bundle.issued, expires: bundle.expires, ignored: bundle.ignored, report: bundle.report },
+  };
+}
+
+/**
+ * Do these fetched hosts all come from the company's trusted sources? Then a CLEAN read from them leaves the
+ * session untainted. Campaign domains and company deny entries never count.
+ */
+export function companySourceTrusted(hosts, allow) {
+  const list = allow?.companySources;
+  if (!list?.length || !hosts?.length) return false;
+  return hosts.every((raw) => {
+    const h = String(raw || "").toLowerCase().replace(/\.$/, "");
+    if (!h || iocHost(h, allow)) return false;
+    return list.some((e) => e === h || (e.startsWith("*.") && h.endsWith(e.slice(1))));
+  });
+}
+
+/** For a doctor: enrolment, the saved bundle and the last refresh. */
+export function trustBundleStatus(allowlistPath, { keys = TRUST_BUNDLE_KEYS, now = Date.now() } = {}) {
+  const enrollment = readEnrollment(allowlistPath);
+  if (!enrollment) return { state: "not-enrolled" };
+  const checked = readChecked(trustPaths(allowlistPath).checked);
+  const base = { company: enrollment.tenant.name, tenantId: enrollment.tenant.id, device: enrollment.device, lastSuccess: checked.lastSuccess ?? null, lastError: checked.lastError ?? null };
+  if (!Object.keys(keys).length) return { ...base, state: "off" };
+  let text;
+  try {
+    text = readFileSync(trustPaths(allowlistPath).bundle, "utf8");
+  } catch {
+    return { ...base, state: "none" };
+  }
+  const v = verifyTrustBundle(text, enrollment, { keys, now });
+  if (!v.ok) return { ...base, state: "invalid", error: v.error };
+  return { ...base, state: "ok", seq: v.seq, issued: v.issued, expires: v.expires, entries: v.entries.length, deny: v.deny.length, ignored: v.ignored, report: v.report };
+}
+
+/** Structured fields only: what a company report may carry (see eventFacts). Never a command, excerpt or reason text. */
+export function reportableEvent(ev) {
+  if (!ev || typeof ev !== "object" || typeof ev.final !== "string" || !Array.isArray(ev.codes)) return null;
+  const word = (s, n = 64) => (typeof s === "string" && /^[A-Za-z0-9_.:-]+$/.test(s) ? s.slice(0, n) : null);
+  const host = (s) => (typeof s === "string" && /^[a-z0-9.-]{1,253}$|^\[?[0-9a-f:.]+\]?$/i.test(s) ? s.toLowerCase() : null);
+  const dest = (d) => {
+    const h = host(d?.host);
+    if (!h || (d?.kind !== "git" && d?.kind !== "host")) return null;
+    const owner = d.kind === "git" ? word(d.owner, 100) : null;
+    return { kind: d.kind, host: h, ...(owner ? { owner } : {}) };
+  };
+  const out = {
+    at: Number.isNaN(Date.parse(ev.at)) ? null : new Date(Date.parse(ev.at)).toISOString(),
+    agent: word(ev.agent, 32) || "other",
+    final: ["allow", "ask", "deny", "deferred"].includes(ev.final) ? ev.final : "other",
+    codes: ev.codes.map((c) => word(c, 40)).filter(Boolean).slice(0, 10),
+    dests: (Array.isArray(ev.dests) ? ev.dests : []).map(dest).filter(Boolean).slice(0, 10),
+    taint_hosts: (Array.isArray(ev.taint_hosts) ? ev.taint_hosts : []).map(host).filter(Boolean).slice(0, 10),
+    guard: word(ev.guard, 32),
+  };
+  const repo = dest({ kind: "git", ...(ev.repo || {}) });
+  if (repo) out.repo = { host: repo.host, ...(repo.owner ? { owner: repo.owner } : {}) };
+  return out.at ? out : null;
+}
+
+/** The next batch of reportable events after the saved cursor, and the cursor to save once it is sent. */
+export function pendingEvents(stateDir, cursorFile, max = EVENTS_BATCH) {
+  const f = path.join(stateDir, "shield", "events.jsonl");
+  let text = "";
+  try {
+    text = readFileSync(f, "utf8");
+  } catch {
+    return { events: [], next: null };
+  }
+  let offset = Number(readChecked(cursorFile).offset) || 0;
+  const bytes = Buffer.from(text, "utf8");
+  if (offset > bytes.length) offset = 0; // rotated: start the new file from the top
+  const events = [];
+  let pos = offset;
+  while (pos < bytes.length && events.length < max) {
+    const nl = bytes.indexOf(0x0a, pos);
+    if (nl === -1) break; // a line still being written
+    const line = bytes.subarray(pos, nl).toString("utf8");
+    pos = nl + 1;
+    try {
+      const ev = reportableEvent(JSON.parse(line));
+      if (ev) events.push(ev);
+    } catch {
+      /* skip a broken line */
+    }
+  }
+  return { events, next: pos === offset ? null : { offset: pos } };
+}
+
+/**
+ * Fetch, verify and save the bundle, then (when the company asked for reports) send the next batch of events.
+ * Only the enrolment's https base, no redirects, size-capped, If-None-Match with the saved ETag. A bundle with a
+ * lower seq than the saved one is refused. Returns { state: "updated" | "unchanged" | "failed", error?, sent? }.
+ */
+export async function refreshTrustBundle({ allowlistPath, stateDir, keys = TRUST_BUNDLE_KEYS, fetchImpl = globalThis.fetch, now = Date.now() }) {
+  const p = trustPaths(allowlistPath);
+  const record = (fields) => {
+    try {
+      writeAtomic(p.checked, `${JSON.stringify({ ...readChecked(p.checked), ...fields })}\n`);
+    } catch {
+      /* the record is advisory */
+    }
+  };
+  const stamp = new Date(now).toISOString();
+  const fail = (error) => {
+    record({ lastAttempt: stamp, lastError: String(error).slice(0, 300) });
+    return { state: "failed", error };
+  };
+  if (!Object.keys(keys).length) return { state: "failed", error: "no signing key is pinned in this guard" };
+  const enrollment = readEnrollment(allowlistPath);
+  if (!enrollment) return { state: "failed", error: "this machine is not enrolled" };
+  const auth = { authorization: `Bearer ${enrollment.token}`, "x-guard-version": GUARD_VERSION };
+  let state = "unchanged";
+  try {
+    const etag = readChecked(p.checked).etag;
+    const res = await fetchImpl(`${enrollment.base}/api/agent-guard/bundle.php`, {
+      redirect: "error",
+      signal: AbortSignal.timeout(10_000),
+      headers: { accept: "application/json", ...auth, ...(etag && existsSync(p.bundle) ? { "if-none-match": etag } : {}) },
+    });
+    if (res.status === 304) {
+      record({ lastAttempt: stamp, lastSuccess: stamp, lastError: null });
+    } else if (!res.ok) {
+      return fail(res.status === 401 || res.status === 403 ? `HTTP ${res.status}: this device was revoked or its token is no longer valid` : `HTTP ${res.status}`);
+    } else {
+      if (Number(res.headers?.get?.("content-length") || 0) > BUNDLE_MAX_BYTES) return fail("bundle too large");
+      const text = await res.text();
+      const v = verifyTrustBundle(text, enrollment, { keys, now });
+      if (!v.ok) return fail(v.error);
+      const current = loadTrustBundle(allowlistPath, { keys, now });
+      if (current && v.seq < current.seq) return fail(`refused an older bundle (seq ${v.seq} < ${current.seq})`);
+      if (!current || v.seq !== current.seq || current.expires !== v.expires) {
+        try {
+          writeAtomic(p.bundle, text);
+        } catch (error) {
+          return fail(`could not save the bundle (${error.message})`);
+        }
+        state = "updated";
+      }
+      record({ lastAttempt: stamp, lastSuccess: stamp, lastError: null, seq: v.seq, etag: res.headers?.get?.("etag") || null });
+    }
+  } catch (error) {
+    return fail(`fetch failed (${error?.message ?? error})`);
+  }
+  let sent = 0;
+  const bundle = loadTrustBundle(allowlistPath, { keys, now });
+  if (bundle?.report && stateDir) {
+    try {
+      const { events, next } = pendingEvents(stateDir, p.cursor);
+      if (events.length) {
+        const res = await fetchImpl(`${enrollment.base}/api/agent-guard/events.php`, {
+          method: "POST",
+          redirect: "error",
+          signal: AbortSignal.timeout(10_000),
+          headers: { "content-type": "application/json", ...auth },
+          body: JSON.stringify({ events }),
+        });
+        if (res.ok) sent = events.length;
+      }
+      if (next && (sent || !events.length)) writeAtomic(p.cursor, `${JSON.stringify(next)}\n`);
+    } catch {
+      /* the next refresh retries from the same cursor */
+    }
+  }
+  return { state, sent };
+}
+
+/** Start a detached bundle refresh when one is due (15 min after the last success, 5 min after an attempt). */
+export function maybeRefreshTrustBundle(opts, { keys = TRUST_BUNDLE_KEYS, spawnImpl = spawn, now = Date.now(), env = process.env } = {}) {
+  try {
+    if (!Object.keys(keys).length) return "off";
+    if (env.EGRESS_GUARD_NO_FEED_REFRESH === "1") return "disabled";
+    if (!readEnrollment(opts.allowlistPath)) return "not-enrolled";
+    const p = trustPaths(opts.allowlistPath);
+    const c = readChecked(p.checked);
+    const ago = (t) => now - (Date.parse(t) || 0);
+    if (ago(c.lastSuccess) < BUNDLE_REFRESH_MS) return "fresh";
+    if (ago(c.lastAttempt) < BUNDLE_RETRY_MS) return "waiting";
+    writeAtomic(p.checked, `${JSON.stringify({ ...c, lastAttempt: new Date(now).toISOString() })}\n`);
+    const args = [fileURLToPath(import.meta.url), "--refresh-trust", `--allowlist=${opts.allowlistPath}`, ...(opts.stateDir ? [`--state-dir=${opts.stateDir}`] : [])];
+    const child = spawnImpl(process.execPath, args, { detached: true, stdio: "ignore", windowsHide: true });
+    child?.on?.("error", () => {});
+    child?.unref?.();
+    return "started";
+  } catch {
+    return "error";
+  }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2069,7 +2558,7 @@ function contactsNetwork(cmd) {
   return CONTACT_VERBS.has(cmd.verb);
 }
 
-const SECRET_TEXT = /(?:[\\/]\.ssh[\\/]|(?:^|[\s"'=:(])~?[\\/]?\.ssh[\\/]|\bid_(?:rsa|ed25519|ecdsa|dsa)\b|(?:^|[\s"'=:\\/(@])\.env(?:\.[\w.-]+)?(?=$|[\s"';|)&>])|\/etc\/bnl\/secrets|\.aws[\\/]credentials|\.netrc\b|\.git-credentials\b|\bhook-token\b|\.claude[\\/]\.credentials|\.codex[\\/]auth\.json|\.docker[\\/]config\.json|\.npmrc\b|\.pypirc\b|\.kube[\\/]config\b|\bcredentials\.json\b|\bsecrets?\.(?:json|ya?ml|env|txt)\b|\bprintenv\b|(?:^|[\s;&|(])env\s*\||\b(?:gci|ls|dir|get-childitem)\s+env:|\$env:\w*(?:token|key|secret|pass)\w*)/i;
+const SECRET_TEXT = /(?:[\\/]\.ssh[\\/]|(?:^|[\s"'=:(])~?[\\/]?\.ssh[\\/]|\bid_(?:rsa|ed25519|ecdsa|dsa)\b|(?:^|[\s"'=:\\/(@])\.env(?:\.[\w.-]+)?(?=$|[\s"';|)&>])|\/etc\/bnl\/secrets|\.aws[\\/]credentials|\.netrc\b|\.git-credentials\b|\bhook-token\b|\bcompany-device\.json\b|\.claude[\\/]\.credentials|\.codex[\\/]auth\.json|\.docker[\\/]config\.json|\.npmrc\b|\.pypirc\b|\.kube[\\/]config\b|\bcredentials\.json\b|\bsecrets?\.(?:json|ya?ml|env|txt)\b|\bprintenv\b|(?:^|[\s;&|(])env\s*\||\b(?:gci|ls|dir|get-childitem)\s+env:|\$env:\w*(?:token|key|secret|pass)\w*)/i;
 const RUNTIME_VERB = /\$SUBST|^[$%]/;
 
 /**
@@ -2659,7 +3148,12 @@ export function handlePost(payload, opts) {
   noteShape(opts.stateDir, tool, shape);
   const scan = scanText(responseText(resp), { ioc: opts.allow.ioc });
   const trusted = scan.verdict !== "malicious" && sourceTrusted(tool, host, opts.allow);
-  recordTaint(opts.stateDir, payload.session_id, { tool, origin, ...(hosts.length ? { hosts } : {}), verdict: scan.verdict, families: scan.families, ...(trusted ? { trusted } : {}) });
+  // A clean read whose hosts are all on the company's trusted sources does not taint the session. A suspect or
+  // malicious read does, and tools with no host (search, MCP, Chrome) are never covered by this.
+  const companySource = scan.verdict === "clean" && hosts.length > 0 && companySourceTrusted(hosts, opts.allow);
+  if (!companySource) {
+    recordTaint(opts.stateDir, payload.session_id, { tool, origin, ...(hosts.length ? { hosts } : {}), verdict: scan.verdict, families: scan.families, ...(trusted ? { trusted } : {}) });
+  }
   if (scan.verdict !== "clean") logEvent(opts.stateDir, { event: "shield", session: payload.session_id, tool, origin, verdict: scan.verdict, families: scan.families, examples: scan.examples, shape, ...(trusted ? { trusted } : {}) });
   const out = { hookEventName: "PostToolUse" };
   // Claude Code only: the other hosts validate hook output strictly and have no auto mode checker.
@@ -2714,6 +3208,7 @@ export function parseArgs(argv) {
     else if (a.startsWith("--host=")) opts.host = a.slice("--host=".length);
     else if (a === "--missing-allowlist=ioc-only") opts.missingAllowlist = "ioc-only";
     else if (a === "--refresh-ioc") opts.refreshIoc = true;
+    else if (a === "--refresh-trust") opts.refreshTrust = true;
   }
   const home = os.homedir();
   if (!opts.allowlistPath) opts.allowlistPath = path.join(home, ".claude", "security", "egress-allowlist.json");
@@ -2837,6 +3332,10 @@ if (isMain()) {
     // The detached refresh maybeRefreshIocFeed started: nobody reads its output.
     await refreshIocFeed({ allowlistPath: opts.allowlistPath }).catch(() => {});
     process.exitCode = 0;
+  } else if (opts.refreshTrust) {
+    // The detached company-bundle refresh maybeRefreshTrustBundle started: nobody reads its output.
+    await refreshTrustBundle({ allowlistPath: opts.allowlistPath, stateDir: opts.stateDir }).catch(() => {});
+    process.exitCode = 0;
   } else if (opts.checkPush) {
     const allow = loadAllowlist(opts.allowlistPath, { missing: opts.missingAllowlist });
     const r = checkPush(opts.checkPush[0], opts.checkPush[1], allow);
@@ -2848,6 +3347,7 @@ if (isMain()) {
     }
     process.exitCode = r.ok ? 0 : 1;
     maybeRefreshIocFeed(opts);
+    maybeRefreshTrustBundle(opts);
   } else {
     let input = "";
     try {
@@ -2861,5 +3361,6 @@ if (isMain()) {
     process.exitCode = r.code;
     // After the answer is written: a due refresh is started detached, and nothing waits for it.
     maybeRefreshIocFeed(opts);
+    maybeRefreshTrustBundle(opts);
   }
 }

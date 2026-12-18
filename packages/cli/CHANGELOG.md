@@ -6,6 +6,25 @@ release may contain breaking changes; they are listed first.
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-18
+
+### Added
+- **A company trust list: `init --egress-guard --company <code>`.** On caveauAI Professional and up, a
+  company keeps one list of where its agents may send data and which sources they may trust, on the
+  Trust Center page. An owner or admin makes a one-time code there; a person runs the command in their
+  own terminal. It checks the code without spending it, shows the company, what the list trusts and
+  blocks and what the machine reports (daily counts, no text), and enrols only after they type `yes`.
+  It writes `company-device.json` (owner-only) and the signed `trust-bundle.json` beside the egress
+  allowlist; the guard applies the list only when its signature checks out. It refuses a machine that is
+  already enrolled. `egress status` says what is in force; `egress sync` fetches the list now.
+
+### Changed
+- **The egress guard applies an enrolled machine's company trust list** (re-vendored from
+  bnl/caveau-harness): it merges the signed list, stops a clean read from a company source from making
+  later actions ask, refreshes the list every 15 minutes, and, when the company has reporting on, sends
+  daily-count events (structured fields only). The guard trusts only bundles signed with the caveauAI
+  Trust Center key `caveauai-trust-0897ba566f1ed460`.
+
 ## [0.5.8] - 2026-12-16
 
 ### Added
